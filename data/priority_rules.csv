@@ -1,0 +1,5 @@
+﻿urgency,priority_rank,rule_description
+critical,1,"Priorité maximale ; ne contourne jamais les contraintes dures (péremption, stock de sécurité, besoins réservés)"
+high,2,Traitée après critical
+normal,3,Traitement courant
+low,4,Priorité la plus basse

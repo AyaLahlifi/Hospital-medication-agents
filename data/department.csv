@@ -1,0 +1,6 @@
+﻿id_department,name,location_type,description
+D01,Urgences,department,Service d'Accueil des Urgences (SAU)
+D02,Chirurgie,department,Service de chirurgie générale et bloc opératoire
+D03,Réanimation,department,Service de réanimation / soins intensifs
+D04,Médecine générale,department,Service de médecine interne / générale
+PH01,Pharmacie centrale,central_pharmacy,Pharmacie hospitalière centrale (approvisionnement)

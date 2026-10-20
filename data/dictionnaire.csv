@@ -1,0 +1,17 @@
+﻿Feuille,Champ,Description
+medication,id_med,Identifiant (M001..M030)
+medication,nom_reference / INN_substance_active,DCI (dénomination commune internationale) utilisée par les agents
+medication,"forme, dosage, unite_stock","Forme galénique, dosage, unité de gestion de stock (boîte, ampoule, flacon, poche, seringue, unidose)"
+medication,specialite_exemple_maroc,Exemple de spécialité commercialisée au Maroc (princeps ou générique) ; non utilisée par la logique des agents
+medication,code_ATC,Classification ATC de l'OMS
+medication,conditionnement,Présentation commerciale ; l'unité de stock est celle de unite_stock
+medication,regime_reglementaire,Standard / Stupéfiant / Psychotrope
+medication,chaine_du_froid / transfert_inter_services,Contrainte de conservation et règle de transfert : autorise / chaine_du_froid_obligatoire / double_validation_pharmacien
+department,"id_department, name, location_type, description","D01 Urgences, D02 Chirurgie, D03 Réanimation, D04 Médecine générale, PH01 Pharmacie centrale"
+threshold,min_stock / max_stock / safety_stock,Seuil d'alerte pénurie / seuil de surstock / réserve protégée à la source. Invariant : 0 ≤ safety ≤ min ≤ max
+stock_batch,"batch_number, quantity, expiry_date","Lot, quantité (unités de stock), péremption ISO ; lot périmé si expiry_date < SIMULATION_DATE"
+expected_need,"scenario, quantity",Besoins connus sur l'horizon (7 j) selon le scénario low/expected/high ; invariant low ≤ expected ≤ high
+request,"urgency, status, test_note",critical/high/normal/low ; pending/rejected ; scénario de test visé
+transfer_cost,"cout, minutes_estimees",Coût de transfert orienté source→destination (points de coût : distance + manutention ; dans le cadre de S14)
+Formule,Surplus transférable,"max(0, quantité éligible (lots non périmés) − safety_stock − besoins réservés (scénario choisi))"
+Avertissement,Origine des données,"Catalogue = réel (à valider sur medicament.ma). Quantités, lots, besoins, demandes = fictifs. Aucune donnée patient. Pas de prix : à ajouter depuis la base officielle si nécessaire."
