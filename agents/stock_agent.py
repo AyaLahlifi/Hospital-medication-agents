@@ -1,6 +1,7 @@
 import argparse
 import sqlite3
 from contextlib import closing
+from datetime import datetime
 
 import numpy as np
 import pandas as pd
@@ -147,12 +148,12 @@ def check_integrity(conn):
     print("Références invalides :", problems)
     return not problems
 
-def seed_database(reset=False):
+def seed_database(reset=False, db_path=DB_PATH):
     """Crée la base et importe les CSV (tout ou rien)."""
-    if reset and DB_PATH.exists():
-        DB_PATH.unlink()
-    DB_PATH.parent.mkdir(parents=True, exist_ok=True)
-    with closing(sqlite3.connect(DB_PATH)) as conn:
+    if reset and db_path.exists():
+        db_path.unlink()
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    with closing(sqlite3.connect(db_path)) as conn:
         conn.execute("PRAGMA foreign_keys = ON")
         try:
             conn.executescript(SCHEMA)
@@ -163,7 +164,7 @@ def seed_database(reset=False):
             conn.rollback()
             raise
         ok = check_integrity(conn)
-    print("Base prête :", DB_PATH if ok else "ERREURS DÉTECTÉES")
+    print("Base prête :", db_path if ok else "ERREURS DÉTECTÉES")
 
 
 # ================================================================ PARTIE 2 : définition partagée
@@ -303,6 +304,199 @@ def run_scenario(scenario="expected", export=True, db_path=DB_PATH):
         print("Résultats exportés dans :", folder)
     return {"summary": summary, "alerts": alerts, "needs": needs,
             "availability": availability, "problems": problems}
+
+
+# ================================================================ PARTIE 4 : fonctions pour les autres agents
+# Toutes les écritures passent par ici : requêtes (FR-04), historique (FR-13),
+# approbation / rejet d'une proposition (FR-12, scénarios S12 et S13).
+VALID_URGENCIES = ("critical", "high", "normal", "low")
+
+
+def _connect(db_path):
+    conn = sqlite3.connect(db_path)
+    conn.execute("PRAGMA foreign_keys = ON")
+    return conn
+
+
+def _now():
+    return datetime.now().isoformat(timespec="seconds")
+
+
+def _next_id(conn, table, column, prefix):
+    """Prochain identifiant : prefix + (plus grand numéro existant + 1), ex. R019, REC001, EVT_000001."""
+    width = 6 if prefix == "EVT_" else 3
+    last = conn.execute(
+        f"SELECT MAX(CAST(SUBSTR({column}, {len(prefix) + 1}) AS INTEGER)) FROM {table} "
+        f"WHERE {column} LIKE ?", (prefix + "%",)).fetchone()[0]
+    return f"{prefix}{(last or 0) + 1:0{width}d}"
+
+
+def _log(conn, event_type, details, decision=None, stock_change_reference=None, timestamp=None):
+    """Écrit un événement dans history (sans commit : l'appelant décide)."""
+    event_id = _next_id(conn, "history", "id_event", "EVT_")
+    conn.execute(
+        "INSERT INTO history (id_event, timestamp, event_type, details, decision, "
+        "stock_change_reference) VALUES (?, ?, ?, ?, ?, ?)",
+        (event_id, timestamp or _now(), event_type, details, decision, stock_change_reference))
+    return event_id
+
+
+def log_event(event_type, details, decision=None, stock_change_reference=None,
+              timestamp=None, db_path=DB_PATH):
+    """FR-13 : enregistre un événement (demande, proposition, décision...) dans history."""
+    with closing(_connect(db_path)) as conn:
+        event_id = _log(conn, event_type, details, decision, stock_change_reference, timestamp)
+        conn.commit()
+    return event_id
+
+
+def eligible_batches(id_med, id_department, db_path=DB_PATH, min_days_remaining=0):
+    """Lots transférables d'un médicament dans un emplacement : quantité > 0, non périmés,
+    triés par date de péremption croissante (FEFO : le plus proche de la péremption d'abord).
+    `min_days_remaining` permet d'exiger une marge (ex. durée avant livraison)."""
+    state = load_state(db_path)
+    lots = state["lots"]
+    lots = lots[(lots["id_med"] == id_med) & (lots["id_department"] == id_department)
+                & (lots["quantity"] > 0)].copy()
+    lots["days_remaining"] = (pd.to_datetime(lots["expiry_date"]) - state["sim_date"]).dt.days
+    lots = lots[lots["days_remaining"] >= min_days_remaining]
+    rule = state["medications"].set_index("id_med")["transfer_rule"].get(id_med, "MISSING_RULE")
+    lots["transfer_rule"] = rule              # à faire respecter par l'agent de redistribution
+    return lots.sort_values(["expiry_date", "id_batch"]).reset_index(drop=True)
+
+
+def register_request(id_med, id_department, quantity, urgency, timestamp=None,
+                     test_note=None, db_path=DB_PATH):
+    """FR-04 / S10 : valide puis enregistre une demande. Une demande invalide est rejetée
+    à l'entrée et tracée dans history. Retourne {"accepted": bool, ...}."""
+    timestamp = timestamp or _now()
+    with closing(_connect(db_path)) as conn:
+        reason = None
+        try:
+            qty = int(quantity)
+            if qty != quantity:
+                raise ValueError
+        except (TypeError, ValueError):
+            qty, reason = None, "Quantité non entière"
+        if reason is None and qty <= 0:
+            reason = "Quantité invalide (doit être > 0)"
+        elif reason is None and urgency not in VALID_URGENCIES:
+            reason = f"Urgence inconnue : {urgency}"
+        elif reason is None and not conn.execute(
+                "SELECT 1 FROM medication WHERE id_med = ?", (id_med,)).fetchone():
+            reason = f"Médicament inconnu : {id_med}"
+        elif reason is None and not conn.execute(
+                "SELECT 1 FROM department WHERE id_department = ?", (id_department,)).fetchone():
+            reason = f"Emplacement inconnu : {id_department}"
+
+        if reason:
+            _log(conn, "REQUEST_REJECTED",
+                 f"{reason}. Données reçues : {id_med}, {id_department}, {quantity}, {urgency}",
+                 "rejected", None, timestamp)
+            conn.commit()
+            return {"accepted": False, "reason": reason}
+
+        id_request = _next_id(conn, "request", "id_request", "R")
+        conn.execute(
+            "INSERT INTO request (id_request, id_med, id_department, quantity, urgency, "
+            "timestamp, status, test_note) VALUES (?, ?, ?, ?, ?, ?, 'pending', ?)",
+            (id_request, id_med, id_department, qty, urgency, timestamp, test_note))
+        _log(conn, "REQUEST_REGISTERED",
+             f"{id_request} : {qty} x {id_med} pour {id_department} ({urgency})",
+             "pending", None, timestamp)
+        conn.commit()
+        return {"accepted": True, "id_request": id_request}
+
+
+def _validate_transfer(conn, source, destination, id_med, id_batch, quantity):
+    """Contraintes DURES vérifiées avant toute écriture (FR-09). Lève ValueError si violées.
+    Le surplus / stock de sécurité du source est la responsabilité de l'agent de redistribution."""
+    if source == destination:
+        raise ValueError("Source et destination identiques")
+    if int(quantity) != quantity or quantity <= 0:
+        raise ValueError("La quantité transférée doit être un entier > 0")
+    batch = conn.execute(
+        "SELECT id_med, id_department, quantity, expiry_date FROM stock_batch WHERE id_batch = ?",
+        (id_batch,)).fetchone()
+    if batch is None:
+        raise ValueError(f"Lot inconnu : {id_batch}")
+    if batch[0] != id_med or batch[1] != source:
+        raise ValueError("Le lot ne correspond pas au médicament / à la source indiqués")
+    if quantity > batch[2]:
+        raise ValueError(f"Quantité demandée ({quantity}) > quantité du lot ({batch[2]})")
+    sim_date = conn.execute("SELECT value FROM config WHERE parameter = 'SIMULATION_DATE'").fetchone()[0]
+    if batch[3] < sim_date:                    # format AAAA-MM-JJ : la comparaison de texte est correcte
+        raise ValueError(f"Lot périmé ({batch[3]}) : transfert interdit")
+
+
+def save_recommendation(id_request, source, destination, id_med, id_batch, quantity,
+                        rules_applied, db_path=DB_PATH):
+    """Enregistre une proposition (statut 'proposed'). Aucun stock n'est modifié ici."""
+    with closing(_connect(db_path)) as conn:
+        _validate_transfer(conn, source, destination, id_med, id_batch, quantity)
+        id_reco = _next_id(conn, "recommendation", "id_reco", "REC")
+        conn.execute(
+            "INSERT INTO recommendation (id_reco, id_request, source, destination, id_med, "
+            "id_batch, quantity, rules_applied, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'proposed')",
+            (id_reco, id_request, source, destination, id_med, id_batch, int(quantity), rules_applied))
+        _log(conn, "RECOMMENDATION_CREATED",
+             f"{id_reco} : {quantity} x {id_med}, lot {id_batch}, {source} -> {destination}. "
+             f"Règles : {rules_applied}", "proposed", id_reco)
+        conn.commit()
+    return id_reco
+
+
+def approve_recommendation(id_reco, db_path=DB_PATH):
+    """FR-12 / S12 : après approbation du pharmacien, met à jour source ET destination en une
+    seule transaction (tout ou rien) et journalise. Les contraintes sont revérifiées."""
+    with closing(_connect(db_path)) as conn:
+        try:
+            reco = conn.execute(
+                "SELECT source, destination, id_med, id_batch, quantity, status "
+                "FROM recommendation WHERE id_reco = ?", (id_reco,)).fetchone()
+            if reco is None:
+                raise ValueError(f"Proposition inconnue : {id_reco}")
+            source, destination, id_med, id_batch, qty, status = reco
+            if status != "proposed":
+                raise ValueError(f"Proposition déjà traitée (statut : {status})")
+            _validate_transfer(conn, source, destination, id_med, id_batch, qty)
+
+            conn.execute("UPDATE stock_batch SET quantity = quantity - ? WHERE id_batch = ?", (qty, id_batch))
+            number, expiry = conn.execute(
+                "SELECT batch_number, expiry_date FROM stock_batch WHERE id_batch = ?", (id_batch,)).fetchone()
+            existing = conn.execute(
+                "SELECT id_batch FROM stock_batch WHERE id_med = ? AND id_department = ? "
+                "AND batch_number = ? AND expiry_date = ?", (id_med, destination, number, expiry)).fetchone()
+            if existing:
+                conn.execute("UPDATE stock_batch SET quantity = quantity + ? WHERE id_batch = ?",
+                             (qty, existing[0]))
+            else:
+                conn.execute(
+                    "INSERT INTO stock_batch (id_batch, id_med, id_department, batch_number, quantity, "
+                    "expiry_date) VALUES (?, ?, ?, ?, ?, ?)",
+                    (f"{id_batch}-{destination}", id_med, destination, number, qty, expiry))
+
+            conn.execute("UPDATE recommendation SET status = 'approved' WHERE id_reco = ?", (id_reco,))
+            _log(conn, "TRANSFER_APPROVED",
+                 f"{id_reco} : {qty} x {id_med}, lot {id_batch}, {source} -> {destination}",
+                 "approved", f"{id_batch}:{source}->{destination}:{qty}")
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+
+
+def reject_recommendation(id_reco, reason="", db_path=DB_PATH):
+    """FR-12 / S13 : le pharmacien refuse. Les stocks restent inchangés ; le rejet est journalisé."""
+    with closing(_connect(db_path)) as conn:
+        status = conn.execute("SELECT status FROM recommendation WHERE id_reco = ?", (id_reco,)).fetchone()
+        if status is None:
+            raise ValueError(f"Proposition inconnue : {id_reco}")
+        if status[0] != "proposed":
+            raise ValueError(f"Proposition déjà traitée (statut : {status[0]})")
+        conn.execute("UPDATE recommendation SET status = 'rejected' WHERE id_reco = ?", (id_reco,))
+        _log(conn, "TRANSFER_REJECTED", f"{id_reco} rejetée. {reason}".strip(), "rejected", id_reco)
+        conn.commit()
 
 
 # ================================================================ lancement
