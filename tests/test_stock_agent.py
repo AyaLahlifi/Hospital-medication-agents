@@ -3,7 +3,8 @@ from contextlib import closing
 
 import pytest
 
-from agents.stock_agent import (approve_recommendation, eligible_batches, load_state, register_request,
+from agents.stock_agent import (MESSAGE_FIELDS, alerts_to_messages, approve_recommendation, eligible_batches,
+                                load_state, make_message, recommendation_to_message, register_request,
                                 reject_recommendation, run_scenario, save_recommendation, seed_database,
                                 transferable_surplus)
 
@@ -113,3 +114,43 @@ def _dept_of(db, batch):
 def _med_of(db, batch):
     with closing(sqlite3.connect(db)) as c:
         return c.execute("SELECT id_med FROM stock_batch WHERE id_batch=?", (batch,)).fetchone()[0]
+
+
+# ---------------------------------------------------------------- format de message (5.1)
+def test_alert_fields_are_structured(db):
+    a = run_scenario("expected", export=False, db_path=db)["alerts"]
+    row = a[(a.alert_type == "SHORTAGE") & (a.id_med == "M001") & (a.id_department == "D01")].iloc[0]
+    assert (row.quantity, row.threshold, row.gap) == (12, 30, 18)       # stock, minimum, manque
+    near = a[a.alert_type == "NEAR_EXPIRY"].iloc[0]
+    assert near.expiry_date and near.days_remaining >= 0
+
+
+def test_make_message_validation():
+    m = make_message(msg_type="CANDIDATE", id_med="M001", source="D02", destination="D01", quantity=15)
+    assert list(m) == MESSAGE_FIELDS and m["id_batch"] is None and m["msg_id"].startswith("MSG_")
+    with pytest.raises(ValueError):
+        make_message(msg_type="CANDIDATE", colour="red")                  # champ inconnu
+    with pytest.raises(ValueError):
+        make_message(msg_type="CANDIDATE", status="maybe")                # statut inconnu
+    with pytest.raises(ValueError):
+        make_message(msg_type="REJECTION", rules_applied=["NOT_A_RULE"])  # code de règle inconnu
+
+
+def test_alert_messages_follow_the_format(db):
+    state = load_state(db)
+    res = run_scenario("expected", export=False, db_path=db)
+    msgs = alerts_to_messages(res["alerts"], state["catalogue"])
+    assert len(msgs) == 32 and all(list(m) == MESSAGE_FIELDS for m in msgs)
+    m = next(m for m in msgs if m["reason"] == "SHORTAGE" and m["id_med"] == "M001" and m["source"] == "D01")
+    assert m["forme"] and m["dosage"] and m["details"]["gap"] == 18 and m["rules_applied"] == ["R_SHORTAGE_BELOW_MIN"]
+    assert len(res["messages"]) == 32
+
+
+def test_recommendation_message(db):
+    batch = eligible_batches("M001", "D02", db_path=db).iloc[0]
+    reco = save_recommendation("R001", "D02", "D01", "M001", batch.id_batch, 5,
+                               ["PRIORITY_RANK", "EXPIRY_FEFO"], db_path=db)
+    m = recommendation_to_message(reco, db_path=db)
+    assert (m["msg_type"], m["source"], m["destination"], m["urgency"], m["status"]) == \
+           ("RECOMMENDATION", "D02", "D01", "critical", "proposed")
+    assert m["rules_applied"] == ["PRIORITY_RANK", "EXPIRY_FEFO"] and m["expiry_date"] == batch.expiry_date

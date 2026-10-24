@@ -1,4 +1,5 @@
 import argparse
+import itertools
 import sqlite3
 from contextlib import closing
 from datetime import datetime
@@ -8,7 +9,8 @@ import pandas as pd
 
 from config import DATA_DIR, DB_PATH, RESULTS_DIR, SCENARIOS
 
-ALERT_COLUMNS = ["alert_type", "id_med", "id_department", "id_batch", "quantity", "message"]
+ALERT_COLUMNS = ["alert_type", "id_med", "id_department", "id_batch", "quantity",
+                 "threshold", "gap", "expiry_date", "days_remaining", "message"]
 KEY = ["id_med", "id_department"]
 KNOWN_TRANSFER_RULES = {"autorise", "chaine_du_froid_obligatoire", "double_validation_pharmacien"}
 
@@ -172,6 +174,95 @@ def transferable_surplus(eligible_available, safety_stock, reserved_needs):
     """Surplus transférable = max(0, stock éligible - stock de sécurité - besoins réservés)."""
     return max(0, eligible_available - safety_stock - reserved_needs)
 
+# ================================================================ PARTIE 2b : format de message partagé (5.1)
+# Tous les agents échangent des dictionnaires créés par make_message().
+#   msg_type : ALERT | REQUEST | CANDIDATE | REJECTION | RECOMMENDATION | ESCALATION
+#   status   : open | pending | proposed | approved | rejected | escalated
+#   source / destination : emplacements du transfert. Pour une ALERT, `source` = emplacement concerné.
+#   rules_applied : liste de codes de RULE_CODES ; reason : motif court (ex. SHORTAGE, HC_EXPIRED_BATCH)
+#   details : dictionnaire libre pour les valeurs chiffrées (seuil, écart, jours restants...)
+MESSAGE_FIELDS = ["msg_id", "timestamp", "sender", "receiver", "msg_type",
+                  "id_request", "id_med", "forme", "dosage",
+                  "source", "destination", "id_batch", "quantity", "expiry_date",
+                  "urgency", "status", "rules_applied", "reason", "details"]
+MSG_TYPES = ("ALERT", "REQUEST", "CANDIDATE", "REJECTION", "RECOMMENDATION", "ESCALATION")
+STATUSES = ("open", "pending", "proposed", "approved", "rejected", "escalated")
+
+RULE_CODES = {
+    # contraintes dures (5.2, niveau 1) : jamais contournées, même pour une demande critique
+    "HC_EXPIRED_BATCH": "Lot périmé : exclu de tout transfert",
+    "HC_QUANTITY_EXCEEDS_BATCH": "Quantité supérieure à celle du lot",
+    "HC_SOURCE_SAFETY_STOCK": "Le transfert entamerait le stock de sécurité de la source",
+    "HC_SOURCE_RESERVED_NEED": "Le transfert entamerait les besoins réservés de la source",
+    "HC_NO_SURPLUS": "Aucun surplus transférable à la source",
+    "HC_SAME_SOURCE_DEST": "Source et destination identiques",
+    "HC_TRANSFER_RULE": "Condition de transfert (chaîne du froid / double validation) non satisfaite",
+    "HC_RISKY_UNDER_HIGH_DEMAND": "Sûr en demande faible mais non sûr en demande forte (S15)",
+    # priorité, expiration, coût (5.2, niveaux 2 à 4)
+    "PRIORITY_RANK": "Ordre de traitement selon priority_rules",
+    "EXPIRY_FEFO": "Lot qui expire le plus tôt préféré",
+    "COST_TIEBREAK": "Plan le moins coûteux / avec le moins de transferts",
+    # escalade
+    "ESCALATE_CENTRAL_PHARMACY": "Aucun service ne peut fournir : pharmacie centrale consultée",
+    "ESCALATE_REPLENISHMENT": "Aucun stock éligible : besoin de réapprovisionnement enregistré",
+    # alertes
+    "R_SHORTAGE_BELOW_MIN": "Stock non périmé inférieur au minimum",
+    "R_OVERSTOCK_ABOVE_MAX": "Stock non périmé supérieur au maximum",
+    "R_BATCH_EXPIRED": "Lot périmé à la date de simulation",
+    "R_NEAR_EXPIRY": "Lot proche de la péremption",
+    "R_EARLY_SHORTAGE": "Stock après besoins réservés inférieur au niveau requis",
+}
+ALERT_RULES = {"SHORTAGE": "R_SHORTAGE_BELOW_MIN", "OVERSTOCK": "R_OVERSTOCK_ABOVE_MAX",
+               "EXPIRED": "R_BATCH_EXPIRED", "NEAR_EXPIRY": "R_NEAR_EXPIRY"}
+_message_counter = itertools.count(1)
+
+
+def make_message(**fields):
+    """Construit un message conforme à 5.1 : tous les champs présents (None si absents),
+    champs inconnus / types / statuts / codes de règle invalides refusés."""
+    unknown = set(fields) - set(MESSAGE_FIELDS)
+    if unknown:
+        raise ValueError(f"Champs inconnus : {sorted(unknown)}")
+    msg = {f: fields.get(f) for f in MESSAGE_FIELDS}
+    if msg["msg_type"] not in MSG_TYPES:
+        raise ValueError(f"msg_type invalide : {msg['msg_type']}")
+    if msg["status"] is not None and msg["status"] not in STATUSES:
+        raise ValueError(f"status invalide : {msg['status']}")
+    rules = msg["rules_applied"]
+    if rules is not None:
+        rules = [rules] if isinstance(rules, str) else list(rules)
+        bad = [r for r in rules if r not in RULE_CODES]
+        if bad:
+            raise ValueError(f"Codes de règle inconnus : {bad}")
+        msg["rules_applied"] = rules
+    msg["msg_id"] = msg["msg_id"] or f"MSG_{next(_message_counter):06d}"
+    msg["timestamp"] = msg["timestamp"] or _now()
+    return msg
+
+
+def _py(value):
+    """Valeur Python simple (None au lieu de NaN, int au lieu de numpy.int64)."""
+    if value is None or (not isinstance(value, str) and pd.isna(value)):
+        return None
+    return value.item() if hasattr(value, "item") else value
+
+
+def alerts_to_messages(alerts, catalogue, timestamp=None):
+    """Convertit le tableau d'alertes du Stock Agent en messages ALERT."""
+    cat = catalogue.set_index("id_med")
+    messages = []
+    for r in alerts.to_dict("records"):
+        messages.append(make_message(
+            msg_type="ALERT", sender="StockAgent", receiver="ALL", timestamp=timestamp,
+            id_med=r["id_med"], forme=cat.at[r["id_med"], "forme"], dosage=cat.at[r["id_med"], "dosage"],
+            source=r["id_department"], id_batch=_py(r["id_batch"]) or None,
+            quantity=_py(r["quantity"]), expiry_date=_py(r["expiry_date"]), status="open",
+            rules_applied=[ALERT_RULES[r["alert_type"]]], reason=r["alert_type"],
+            details={"threshold": _py(r["threshold"]), "gap": _py(r["gap"]),
+                     "days_remaining": _py(r["days_remaining"]), "text": r["message"]}))
+    return messages
+
+
 # ================================================================ PARTIE 3 : Stock Agent
 # ---------------------------------------------------------------- chargement
 def load_state(db_path=DB_PATH):
@@ -187,9 +278,11 @@ def load_state(db_path=DB_PATH):
         medications = pd.read_sql_query(
             "SELECT id_med, unite_stock AS unit, transfert_inter_services AS transfer_rule "
             "FROM medication", conn)
+        catalogue = pd.read_sql_query("SELECT id_med, forme, dosage FROM medication", conn)
         cfg = dict(conn.execute("SELECT parameter, value FROM config").fetchall())
     return {
         "lots": lots, "thresholds": thresholds, "needs": needs, "medications": medications,
+        "catalogue": catalogue,
         "sim_date_text": cfg["SIMULATION_DATE"],
         "sim_date": pd.to_datetime(cfg["SIMULATION_DATE"]),
         "near_expiry_days": int(cfg["NEAR_EXPIRY_DAYS"]),
@@ -205,6 +298,7 @@ def expiry_alerts(lots, sim_date, near_expiry_days):
     df = df[df["days"] <= near_expiry_days]
     df["alert_type"] = np.where(df["days"] < 0, "EXPIRED", "NEAR_EXPIRY")
     df["message"] = "Expiry date: " + df["expiry_date"] + "; days remaining: " + df["days"].astype(str)
+    df["days_remaining"], df["threshold"], df["gap"] = df["days"], near_expiry_days, None
     return df[ALERT_COLUMNS].reset_index(drop=True)
 
 
@@ -225,7 +319,10 @@ def threshold_alerts(summary):
     def build(mask, kind, label, col):
         d = summary[mask].copy()
         d["alert_type"], d["id_batch"] = kind, ""
-        d["quantity"] = d["non_expired_stock"]
+        d["quantity"] = d["non_expired_stock"]               # stock constaté (pas l'écart)
+        d["threshold"] = d[col]                               # seuil franchi
+        d["gap"] = (d["non_expired_stock"] - d[col]).abs()    # manque (pénurie) ou excès (surstock)
+        d["expiry_date"], d["days_remaining"] = None, None
         d["message"] = ("Non-expired stock: " + d["non_expired_stock"].astype(str)
                         + f"; {label}: " + d[col].astype(str))
         return d[ALERT_COLUMNS]
@@ -303,7 +400,8 @@ def run_scenario(scenario="expected", export=True, db_path=DB_PATH):
             df.to_csv(folder / f"{name}.csv", index=False, encoding="utf-8-sig")
         print("Résultats exportés dans :", folder)
     return {"summary": summary, "alerts": alerts, "needs": needs,
-            "availability": availability, "problems": problems}
+            "availability": availability, "problems": problems,
+            "messages": alerts_to_messages(alerts, state["catalogue"])}
 
 
 # ================================================================ PARTIE 4 : fonctions pour les autres agents
@@ -432,6 +530,8 @@ def _validate_transfer(conn, source, destination, id_med, id_batch, quantity):
 def save_recommendation(id_request, source, destination, id_med, id_batch, quantity,
                         rules_applied, db_path=DB_PATH):
     """Enregistre une proposition (statut 'proposed'). Aucun stock n'est modifié ici."""
+    if isinstance(rules_applied, (list, tuple)):
+        rules_applied = ", ".join(rules_applied)
     with closing(_connect(db_path)) as conn:
         _validate_transfer(conn, source, destination, id_med, id_batch, quantity)
         id_reco = _next_id(conn, "recommendation", "id_reco", "REC")
@@ -497,6 +597,28 @@ def reject_recommendation(id_reco, reason="", db_path=DB_PATH):
         conn.execute("UPDATE recommendation SET status = 'rejected' WHERE id_reco = ?", (id_reco,))
         _log(conn, "TRANSFER_REJECTED", f"{id_reco} rejetée. {reason}".strip(), "rejected", id_reco)
         conn.commit()
+
+
+def recommendation_to_message(id_reco, db_path=DB_PATH):
+    """Relit une proposition enregistrée sous forme de message RECOMMENDATION (pour le dashboard)."""
+    with closing(_connect(db_path)) as conn:
+        row = conn.execute(
+            "SELECT r.id_request, r.source, r.destination, r.id_med, r.id_batch, r.quantity, "
+            "r.rules_applied, r.status, q.urgency, b.expiry_date, m.forme, m.dosage "
+            "FROM recommendation r JOIN request q ON q.id_request = r.id_request "
+            "JOIN stock_batch b ON b.id_batch = r.id_batch JOIN medication m ON m.id_med = r.id_med "
+            "WHERE r.id_reco = ?", (id_reco,)).fetchone()
+    if row is None:
+        raise ValueError(f"Proposition inconnue : {id_reco}")
+    (id_request, source, destination, id_med, id_batch, quantity,
+     rules_text, status, urgency, expiry, forme, dosage) = row
+    codes = [c.strip() for c in rules_text.split(",") if c.strip() in RULE_CODES]
+    return make_message(
+        msg_type="RECOMMENDATION", sender="Coordinator", receiver="Pharmacist",
+        id_request=id_request, id_med=id_med, forme=forme, dosage=dosage, source=source,
+        destination=destination, id_batch=id_batch, quantity=quantity, expiry_date=expiry,
+        urgency=urgency, status=status, rules_applied=codes, reason=id_reco,
+        details={"rules_text": rules_text})
 
 
 # ================================================================ lancement
