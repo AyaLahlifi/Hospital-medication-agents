@@ -405,9 +405,9 @@ def run_scenario(scenario="expected", export=True, db_path=DB_PATH):
 
 
 # ================================================================ PARTIE 4 : fonctions pour les autres agents
-# Toutes les écritures passent par ici : requêtes (FR-04), historique (FR-13),
-# approbation / rejet d'une proposition (FR-12, scénarios S12 et S13).
-VALID_URGENCIES = ("critical", "high", "normal", "low")
+VALID_URGENCIES = ("critical", "high", "normal", "low")   # repli si priority_rules est vide
+DEFAULT_SAFETY_SCENARIO = "expected"                       # repli si config.SAFETY_CHECK_SCENARIO absent
+RULE_ALLOWED = "autorise"                                  # seule condition de transfert sans confirmation
 
 
 def _connect(db_path):
@@ -448,6 +448,44 @@ def log_event(event_type, details, decision=None, stock_change_reference=None,
     return event_id
 
 
+def _config_value(conn, parameter, default=None):
+    row = conn.execute("SELECT value FROM config WHERE parameter = ?", (parameter,)).fetchone()
+    return row[0] if row else default
+
+
+def _valid_urgencies(conn):
+    """Urgences autorisées = celles de la table priority_rules (règle configurable, FR-05)."""
+    rows = [r[0] for r in conn.execute("SELECT urgency FROM priority_rules").fetchall()]
+    return tuple(rows) or VALID_URGENCIES
+
+
+def _source_surplus(conn, id_med, id_department, scenario):
+    """Surplus transférable ACTUEL d'un emplacement (même définition que potential_surplus, §6.2)."""
+    sim_date = _config_value(conn, "SIMULATION_DATE")
+    horizon = int(_config_value(conn, "PLANNING_HORIZON_DAYS", 0))
+    end_date = str((pd.to_datetime(sim_date) + pd.Timedelta(days=horizon)).date())
+    available = conn.execute(
+        "SELECT COALESCE(SUM(quantity), 0) FROM stock_batch WHERE id_med = ? AND id_department = ? "
+        "AND expiry_date >= ?", (id_med, id_department, sim_date)).fetchone()[0]
+    row = conn.execute("SELECT safety_stock FROM threshold WHERE id_med = ? AND id_department = ?",
+                       (id_med, id_department)).fetchone()
+    if row is None:
+        raise ValueError(f"Aucun seuil défini pour {id_med} / {id_department}")
+    reserved = conn.execute(
+        "SELECT COALESCE(SUM(quantity), 0) FROM expected_need WHERE id_med = ? AND id_department = ? "
+        "AND scenario = ? AND expected_date >= ? AND expected_date <= ?",
+        (id_med, id_department, scenario, sim_date, end_date)).fetchone()[0]
+    return transferable_surplus(available, row[0], reserved)
+
+
+def source_surplus(id_med, id_department, scenario=None, db_path=DB_PATH):
+    """Surplus transférable actuel (pour les agents Planning / Redistribution).
+    Sans `scenario`, utilise le scénario de sécurité configuré (SAFETY_CHECK_SCENARIO)."""
+    with closing(_connect(db_path)) as conn:
+        scenario = scenario or _config_value(conn, "SAFETY_CHECK_SCENARIO", DEFAULT_SAFETY_SCENARIO)
+        return _source_surplus(conn, id_med, id_department, scenario)
+
+
 def eligible_batches(id_med, id_department, db_path=DB_PATH, min_days_remaining=0):
     """Lots transférables d'un médicament dans un emplacement : quantité > 0, non périmés,
     triés par date de péremption croissante (FEFO : le plus proche de la péremption d'abord).
@@ -471,6 +509,8 @@ def register_request(id_med, id_department, quantity, urgency, timestamp=None,
     with closing(_connect(db_path)) as conn:
         reason = None
         try:
+            if isinstance(quantity, bool):        # True/False ne sont pas des quantités
+                raise TypeError
             qty = int(quantity)
             if qty != quantity:
                 raise ValueError
@@ -478,7 +518,7 @@ def register_request(id_med, id_department, quantity, urgency, timestamp=None,
             qty, reason = None, "Quantité non entière"
         if reason is None and qty <= 0:
             reason = "Quantité invalide (doit être > 0)"
-        elif reason is None and urgency not in VALID_URGENCIES:
+        elif reason is None and urgency not in _valid_urgencies(conn):
             reason = f"Urgence inconnue : {urgency}"
         elif reason is None and not conn.execute(
                 "SELECT 1 FROM medication WHERE id_med = ?", (id_med,)).fetchone():
@@ -506,12 +546,33 @@ def register_request(id_med, id_department, quantity, urgency, timestamp=None,
         return {"accepted": True, "id_request": id_request}
 
 
+def _approved_quantity(conn, id_request):
+    return conn.execute("SELECT COALESCE(SUM(quantity), 0) FROM recommendation "
+                        "WHERE id_request = ? AND status = 'approved'", (id_request,)).fetchone()[0]
+
+
+def _validate_against_request(conn, id_request, destination, id_med, quantity):
+    """La proposition doit correspondre à la demande et ne pas dépasser sa quantité restante (§6.2)."""
+    req = conn.execute("SELECT id_med, id_department, quantity, status FROM request WHERE id_request = ?",
+                       (id_request,)).fetchone()
+    if req is None:
+        raise ValueError(f"Demande inconnue : {id_request}")
+    if req[0] != id_med or req[1] != destination:
+        raise ValueError("La proposition ne correspond pas au médicament / service de la demande")
+    if req[3] in ("fulfilled", "rejected"):
+        raise ValueError(f"Demande déjà clôturée (statut : {req[3]})")
+    remaining = req[2] - _approved_quantity(conn, id_request)
+    if quantity > remaining:
+        raise ValueError(f"Quantité ({quantity}) > quantité restante de la demande ({remaining})")
+
+
 def _validate_transfer(conn, source, destination, id_med, id_batch, quantity):
     """Contraintes DURES vérifiées avant toute écriture (FR-09). Lève ValueError si violées.
-    Le surplus / stock de sécurité du source est la responsabilité de l'agent de redistribution."""
+    Inclut le surplus de la source (stock de sécurité + besoins réservés) : vérifié à la
+    proposition ET de nouveau à l'approbation, sur le stock du moment."""
     if source == destination:
         raise ValueError("Source et destination identiques")
-    if int(quantity) != quantity or quantity <= 0:
+    if isinstance(quantity, bool) or int(quantity) != quantity or quantity <= 0:
         raise ValueError("La quantité transférée doit être un entier > 0")
     batch = conn.execute(
         "SELECT id_med, id_department, quantity, expiry_date FROM stock_batch WHERE id_batch = ?",
@@ -525,6 +586,11 @@ def _validate_transfer(conn, source, destination, id_med, id_batch, quantity):
     sim_date = conn.execute("SELECT value FROM config WHERE parameter = 'SIMULATION_DATE'").fetchone()[0]
     if batch[3] < sim_date:                    # format AAAA-MM-JJ : la comparaison de texte est correcte
         raise ValueError(f"Lot périmé ({batch[3]}) : transfert interdit")
+    scenario = _config_value(conn, "SAFETY_CHECK_SCENARIO", DEFAULT_SAFETY_SCENARIO)
+    surplus = _source_surplus(conn, id_med, source, scenario)
+    if quantity > surplus:
+        raise ValueError(f"Quantité ({quantity}) > surplus transférable de {source} ({surplus}, "
+                         f"scénario {scenario}) : stock de sécurité / besoins réservés protégés")
 
 
 def save_recommendation(id_request, source, destination, id_med, id_batch, quantity,
@@ -533,6 +599,7 @@ def save_recommendation(id_request, source, destination, id_med, id_batch, quant
     if isinstance(rules_applied, (list, tuple)):
         rules_applied = ", ".join(rules_applied)
     with closing(_connect(db_path)) as conn:
+        _validate_against_request(conn, id_request, destination, id_med, quantity)
         _validate_transfer(conn, source, destination, id_med, id_batch, quantity)
         id_reco = _next_id(conn, "recommendation", "id_reco", "REC")
         conn.execute(
@@ -546,19 +613,27 @@ def save_recommendation(id_request, source, destination, id_med, id_batch, quant
     return id_reco
 
 
-def approve_recommendation(id_reco, db_path=DB_PATH):
+def approve_recommendation(id_reco, handling_confirmed=False, db_path=DB_PATH):
     """FR-12 / S12 : après approbation du pharmacien, met à jour source ET destination en une
-    seule transaction (tout ou rien) et journalise. Les contraintes sont revérifiées."""
+    seule transaction (tout ou rien) et journalise. Les contraintes sont revérifiées.
+    Pour un médicament dont transfert_inter_services n'est pas 'autorise' (chaîne du froid,
+    double validation), le pharmacien doit confirmer explicitement : handling_confirmed=True."""
     with closing(_connect(db_path)) as conn:
         try:
             reco = conn.execute(
-                "SELECT source, destination, id_med, id_batch, quantity, status "
+                "SELECT id_request, source, destination, id_med, id_batch, quantity, status "
                 "FROM recommendation WHERE id_reco = ?", (id_reco,)).fetchone()
             if reco is None:
                 raise ValueError(f"Proposition inconnue : {id_reco}")
-            source, destination, id_med, id_batch, qty, status = reco
+            id_request, source, destination, id_med, id_batch, qty, status = reco
             if status != "proposed":
                 raise ValueError(f"Proposition déjà traitée (statut : {status})")
+            rule = conn.execute("SELECT transfert_inter_services FROM medication WHERE id_med = ?",
+                                (id_med,)).fetchone()[0]
+            if rule != RULE_ALLOWED and not handling_confirmed:
+                raise ValueError(f"Condition de transfert '{rule}' : confirmation explicite du "
+                                 f"pharmacien requise (handling_confirmed=True)")
+            _validate_against_request(conn, id_request, destination, id_med, qty)
             _validate_transfer(conn, source, destination, id_med, id_batch, qty)
 
             conn.execute("UPDATE stock_batch SET quantity = quantity - ? WHERE id_batch = ?", (qty, id_batch))
@@ -577,8 +652,14 @@ def approve_recommendation(id_reco, db_path=DB_PATH):
                     (f"{id_batch}-{destination}", id_med, destination, number, qty, expiry))
 
             conn.execute("UPDATE recommendation SET status = 'approved' WHERE id_reco = ?", (id_reco,))
+            requested = conn.execute("SELECT quantity FROM request WHERE id_request = ?",
+                                     (id_request,)).fetchone()[0]
+            new_status = "fulfilled" if _approved_quantity(conn, id_request) >= requested else "partially_fulfilled"
+            conn.execute("UPDATE request SET status = ? WHERE id_request = ?", (new_status, id_request))
+            confirmation = f" Condition '{rule}' confirmée par le pharmacien." if rule != RULE_ALLOWED else ""
             _log(conn, "TRANSFER_APPROVED",
-                 f"{id_reco} : {qty} x {id_med}, lot {id_batch}, {source} -> {destination}",
+                 f"{id_reco} : {qty} x {id_med}, lot {id_batch}, {source} -> {destination}. "
+                 f"Demande {id_request} : {new_status}.{confirmation}",
                  "approved", f"{id_batch}:{source}->{destination}:{qty}")
             conn.commit()
         except Exception:
