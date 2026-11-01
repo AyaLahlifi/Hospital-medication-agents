@@ -14,3 +14,5 @@ COLD_CHAIN_POLICY,2-8C,Médicaments thermosensibles (insuline) : transfert uniqu
 REFERENCE_SOURCE,medicament.ma / DMP (Ministère de la Santé),Base officielle des médicaments au Maroc à citer dans le rapport
 REGULATORY_FRAMEWORK,Loi 17-04 (Code du médicament et de la pharmacie) + législation stupéfiants/psychotropes,À citer précisément après vérification dans le rapport
 SAFETY_CHECK_SCENARIO,expected,"Scénario de demande utilisé pour la contrainte dure de surplus à la proposition et à l'approbation (low/expected/high)"
+EARLY_SHORTAGE_LEVEL,min_stock,"Niveau requis pour l'alerte de pénurie anticipée FR-06 (min_stock ou safety_stock)"
+HIGH_DEMAND_POLICY,flag,"S15 : transfert sûr dans le scénario de sécurité mais pas en demande forte -> flag (signaler) ou reject (rejeter)"
