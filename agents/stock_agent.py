@@ -53,9 +53,28 @@ CREATE TABLE IF NOT EXISTS expected_need (
     id_need TEXT PRIMARY KEY NOT NULL, id_med TEXT NOT NULL, id_department TEXT NOT NULL,
     quantity INTEGER NOT NULL CHECK (quantity >= 0), expected_date TEXT NOT NULL,
     scenario TEXT NOT NULL CHECK (scenario IN ('low', 'expected', 'high')),
+    source TEXT,           -- NULL = besoin déclaré (CSV) ; 'forecast_history' / 'forecast_declared' = Forecast Agent
     FOREIGN KEY (id_med) REFERENCES medication(id_med),
     FOREIGN KEY (id_department) REFERENCES department(id_department),
-    UNIQUE (id_med, id_department, expected_date, scenario));
+    UNIQUE (id_med, id_department, expected_date, scenario, source));
+
+-- Registre de tous les mouvements de stock (le « grand livre ») : chaque entrée / sortie datée.
+CREATE TABLE IF NOT EXISTS stock_movement (
+    id_movement TEXT PRIMARY KEY NOT NULL, timestamp TEXT NOT NULL, movement_date TEXT NOT NULL,
+    movement_type TEXT NOT NULL CHECK (movement_type IN
+        ('DELIVERY', 'EXIT', 'DISPOSAL', 'TRANSFER_OUT', 'TRANSFER_IN')),
+    id_med TEXT NOT NULL, id_department TEXT NOT NULL, id_batch TEXT,
+    quantity INTEGER NOT NULL CHECK (quantity > 0), reference TEXT, entered_by TEXT,
+    FOREIGN KEY (id_med) REFERENCES medication(id_med),
+    FOREIGN KEY (id_department) REFERENCES department(id_department));
+
+-- Besoins CONNUS à l'avance (traitements en cours, opérations programmées, admissions prévues).
+CREATE TABLE IF NOT EXISTS planned_need (
+    id_plan TEXT PRIMARY KEY NOT NULL, id_med TEXT NOT NULL, id_department TEXT NOT NULL,
+    quantity INTEGER NOT NULL CHECK (quantity > 0), need_date TEXT NOT NULL, reason TEXT NOT NULL,
+    entered_by TEXT, timestamp TEXT NOT NULL,
+    FOREIGN KEY (id_med) REFERENCES medication(id_med),
+    FOREIGN KEY (id_department) REFERENCES department(id_department));
 
 CREATE TABLE IF NOT EXISTS request (
     id_request TEXT PRIMARY KEY NOT NULL, id_med TEXT NOT NULL, id_department TEXT NOT NULL,
@@ -280,7 +299,8 @@ def load_state(db_path=DB_PATH):
         thresholds = pd.read_sql_query(
             "SELECT id_med, id_department, min_stock, max_stock, safety_stock FROM threshold", conn)
         needs = pd.read_sql_query(
-            "SELECT id_med, id_department, quantity, expected_date, scenario FROM expected_need", conn)
+            "SELECT id_med, id_department, quantity, expected_date, scenario, "
+            "COALESCE(source, 'declared') AS source FROM expected_need", conn)
         medications = pd.read_sql_query(
             "SELECT id_med, unite_stock AS unit, transfert_inter_services AS transfer_rule "
             "FROM medication", conn)
@@ -348,11 +368,18 @@ def all_alerts(summary, lots, sim_date, sim_date_text, near_expiry_days):
 
 # ---------------------------------------------------------------- surplus
 def select_needs(needs, scenario, sim_date, horizon_days):
-    """Besoins du scénario choisi dont la date est dans [sim_date, sim_date + horizon]."""
+    """Besoins du scénario choisi dont la date est dans [sim_date, sim_date + horizon].
+    Si le Forecast Agent a produit une prévision pour un (médicament, lieu), elle remplace les
+    besoins déclarés de ce couple (pas de double comptage)."""
     end = sim_date + pd.Timedelta(days=horizon_days)
     dates = pd.to_datetime(needs["expected_date"])
-    mask = (needs["scenario"] == scenario) & (dates >= sim_date) & (dates <= end)
-    return needs.loc[mask, KEY + ["quantity", "expected_date"]].reset_index(drop=True)
+    sel = needs[(needs["scenario"] == scenario) & (dates >= sim_date) & (dates <= end)]
+    if "source" in sel.columns:
+        is_fc = sel["source"].fillna("declared").str.startswith("forecast")
+        fc_pairs = set(map(tuple, sel.loc[is_fc, KEY].values))
+        keep = is_fc | ~sel[KEY].apply(tuple, axis=1).isin(fc_pairs)
+        sel = sel[keep]
+    return sel[KEY + ["quantity", "expected_date"]].reset_index(drop=True)
 
 
 def potential_surplus(summary, selected_needs, medications, scenario, sim_date_text, end_date_text):
@@ -477,10 +504,14 @@ def _source_surplus(conn, id_med, id_department, scenario):
                        (id_med, id_department)).fetchone()
     if row is None:
         raise ValueError(f"Aucun seuil défini pour {id_med} / {id_department}")
-    reserved = conn.execute(
-        "SELECT COALESCE(SUM(quantity), 0) FROM expected_need WHERE id_med = ? AND id_department = ? "
-        "AND scenario = ? AND expected_date >= ? AND expected_date <= ?",
-        (id_med, id_department, scenario, sim_date, end_date)).fetchone()[0]
+    window = ("id_med = ? AND id_department = ? AND scenario = ? AND expected_date >= ? "
+              "AND expected_date <= ?")
+    args = (id_med, id_department, scenario, sim_date, end_date)
+    has_fc = conn.execute(f"SELECT 1 FROM expected_need WHERE {window} AND source LIKE 'forecast%'",
+                          args).fetchone() is not None
+    origin = "source LIKE 'forecast%'" if has_fc else "source IS NULL"     # même règle que select_needs
+    reserved = conn.execute(f"SELECT COALESCE(SUM(quantity), 0) FROM expected_need WHERE {window} "
+                            f"AND {origin}", args).fetchone()[0]
     return transferable_surplus(available, row[0], reserved)
 
 
@@ -657,6 +688,9 @@ def approve_recommendation(id_reco, handling_confirmed=False, db_path=DB_PATH):
                     "expiry_date) VALUES (?, ?, ?, ?, ?, ?)",
                     (f"{id_batch}-{destination}", id_med, destination, number, qty, expiry))
 
+            sim = _config_value(conn, "SIMULATION_DATE")
+            _movement(conn, "TRANSFER_OUT", id_med, source, id_batch, qty, sim, id_reco, "pharmacist")
+            _movement(conn, "TRANSFER_IN", id_med, destination, id_batch, qty, sim, id_reco, "pharmacist")
             conn.execute("UPDATE recommendation SET status = 'approved' WHERE id_reco = ?", (id_reco,))
             requested = conn.execute("SELECT quantity FROM request WHERE id_request = ?",
                                      (id_request,)).fetchone()[0]
@@ -706,6 +740,206 @@ def recommendation_to_message(id_reco, db_path=DB_PATH):
         destination=destination, id_batch=id_batch, quantity=quantity, expiry_date=expiry,
         urgency=urgency, status=status, rules_applied=codes, reason=id_reco,
         details={"rules_text": rules_text})
+
+
+# ================================================================ PARTIE 5 : événements saisis par le pharmacien
+# Le stock évolue en continu : chaque entrée / sortie est enregistrée dans stock_movement (le registre)
+# ET appliquée à stock_batch (l'état actuel), dans la même transaction, avec une trace dans history.
+# On ne reconstruit plus la base : seul `db/seed.py --reset` (tests, démo) repart des CSV.
+LOCATIONS_REQUIRED = ("D01", "D02", "D03", "D04", "PH01")
+
+
+def _num_id(conn, table, column, prefix, width):
+    """Prochain identifiant numérique pur : B0183, MV000001, PN0001… (ignore les ids composés)."""
+    rows = conn.execute(f"SELECT {column} FROM {table} WHERE {column} LIKE ?", (prefix + "%",)).fetchall()
+    nums = [int(r[0][len(prefix):]) for r in rows if r[0][len(prefix):].isdigit()]
+    return f"{prefix}{(max(nums) if nums else 0) + 1:0{width}d}"
+
+
+def _movement(conn, kind, id_med, id_department, id_batch, quantity, movement_date, reference=None,
+              entered_by=None):
+    conn.execute(
+        "INSERT INTO stock_movement (id_movement, timestamp, movement_date, movement_type, id_med, "
+        "id_department, id_batch, quantity, reference, entered_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (_num_id(conn, "stock_movement", "id_movement", "MV", 6), _now(), movement_date, kind, id_med,
+         id_department, id_batch, int(quantity), reference, entered_by))
+
+
+def _positive_int(value, label="quantité"):
+    if isinstance(value, bool) or int(value) != value or int(value) <= 0:
+        raise ValueError(f"La {label} doit être un entier > 0")
+    return int(value)
+
+
+def _require(conn, id_med, id_department):
+    if not conn.execute("SELECT 1 FROM medication WHERE id_med = ?", (id_med,)).fetchone():
+        raise ValueError(f"Médicament inconnu : {id_med} (l'ajouter d'abord avec add_medication)")
+    if not conn.execute("SELECT 1 FROM department WHERE id_department = ?", (id_department,)).fetchone():
+        raise ValueError(f"Emplacement inconnu : {id_department}")
+    if not conn.execute("SELECT 1 FROM threshold WHERE id_med = ? AND id_department = ?",
+                        (id_med, id_department)).fetchone():
+        raise ValueError(f"Aucun seuil pour {id_med} / {id_department} : définir les seuils d'abord")
+
+
+def _write(db_path, work):
+    """Exécute `work(conn)` en une transaction (tout ou rien)."""
+    with closing(_connect(db_path)) as conn:
+        try:
+            result = work(conn)
+            conn.commit()
+            return result
+        except Exception:
+            conn.rollback()
+            raise
+
+
+def receive_delivery(id_med, id_department, batch_number, quantity, expiry_date, entered_by="pharmacist",
+                     db_path=DB_PATH):
+    """Livraison du fournisseur (ou retour) : crée le lot, ou complète le même lot déjà présent."""
+    qty = _positive_int(quantity)
+    expiry = str(pd.to_datetime(expiry_date, format="%Y-%m-%d").date())
+
+    def work(conn):
+        _require(conn, id_med, id_department)
+        sim = _config_value(conn, "SIMULATION_DATE")
+        if expiry <= sim:
+            raise ValueError(f"Lot refusé : il expire le {expiry}, avant ou à la date du jour ({sim})")
+        row = conn.execute("SELECT id_batch FROM stock_batch WHERE id_med = ? AND id_department = ? AND "
+                           "batch_number = ? AND expiry_date = ?",
+                           (id_med, id_department, batch_number, expiry)).fetchone()
+        if row:
+            id_batch = row[0]
+            conn.execute("UPDATE stock_batch SET quantity = quantity + ? WHERE id_batch = ?", (qty, id_batch))
+        else:
+            id_batch = _num_id(conn, "stock_batch", "id_batch", "B", 4)
+            conn.execute("INSERT INTO stock_batch (id_batch, id_med, id_department, batch_number, quantity, "
+                         "expiry_date) VALUES (?, ?, ?, ?, ?, ?)",
+                         (id_batch, id_med, id_department, batch_number, qty, expiry))
+        _movement(conn, "DELIVERY", id_med, id_department, id_batch, qty, sim, batch_number, entered_by)
+        _log(conn, "DELIVERY_RECEIVED", f"{qty} x {id_med} reçus à {id_department}, lot {batch_number} "
+             f"(expire {expiry}) -> {id_batch}", "recorded", id_batch)
+        return id_batch
+    return _write(db_path, work)
+
+
+def record_exit(id_med, id_department, quantity, reference=None, entered_by="pharmacist", db_path=DB_PATH):
+    """Sortie / consommation (dispensation aux patients) : retire le stock lot par lot, FEFO.
+    Ces sorties forment l'historique de consommation utilisé par le Forecast Agent."""
+    qty = _positive_int(quantity)
+
+    def work(conn):
+        _require(conn, id_med, id_department)
+        sim = _config_value(conn, "SIMULATION_DATE")
+        lots = conn.execute("SELECT id_batch, quantity FROM stock_batch WHERE id_med = ? AND id_department = ? "
+                            "AND quantity > 0 AND expiry_date >= ? ORDER BY expiry_date, id_batch",
+                            (id_med, id_department, sim)).fetchall()
+        available = sum(q for _, q in lots)
+        if qty > available:
+            raise ValueError(f"Sortie refusée : {qty} demandés, {available} disponibles (non périmés)")
+        left, used = qty, []
+        for id_batch, q in lots:
+            take = min(q, left)
+            conn.execute("UPDATE stock_batch SET quantity = quantity - ? WHERE id_batch = ?", (take, id_batch))
+            _movement(conn, "EXIT", id_med, id_department, id_batch, take, sim, reference, entered_by)
+            used.append(f"{id_batch}:{take}")
+            left -= take
+            if left == 0:
+                break
+        _log(conn, "STOCK_EXIT", f"{qty} x {id_med} sortis de {id_department} ({', '.join(used)})",
+             "recorded", reference)
+        return used
+    return _write(db_path, work)
+
+
+def discard_batch(id_batch, reason="Lot périmé détruit", entered_by="pharmacist", db_path=DB_PATH):
+    """Destruction d'un lot (périmé, abîmé) : la quantité passe à 0, tracée comme DISPOSAL."""
+    def work(conn):
+        row = conn.execute("SELECT id_med, id_department, quantity FROM stock_batch WHERE id_batch = ?",
+                           (id_batch,)).fetchone()
+        if row is None:
+            raise ValueError(f"Lot inconnu : {id_batch}")
+        id_med, id_department, q = row
+        if q <= 0:
+            raise ValueError(f"Le lot {id_batch} est déjà vide")
+        sim = _config_value(conn, "SIMULATION_DATE")
+        conn.execute("UPDATE stock_batch SET quantity = 0 WHERE id_batch = ?", (id_batch,))
+        _movement(conn, "DISPOSAL", id_med, id_department, id_batch, q, sim, reason, entered_by)
+        _log(conn, "BATCH_DISCARDED", f"{id_batch} ({q} x {id_med}, {id_department}) détruit : {reason}",
+             "recorded", id_batch)
+        return q
+    return _write(db_path, work)
+
+
+def add_planned_need(id_med, id_department, quantity, need_date, reason, entered_by="department",
+                     db_path=DB_PATH):
+    """Besoin connu à l'avance : traitement en cours, opération programmée, admission prévue."""
+    qty = _positive_int(quantity)
+    day = str(pd.to_datetime(need_date, format="%Y-%m-%d").date())
+
+    def work(conn):
+        _require(conn, id_med, id_department)
+        sim = _config_value(conn, "SIMULATION_DATE")
+        if day < sim:
+            raise ValueError(f"Date passée ({day}) : un besoin planifié doit être aujourd'hui ou plus tard")
+        if not str(reason).strip():
+            raise ValueError("Indiquer la raison du besoin (ex. 12 opérations programmées)")
+        id_plan = _num_id(conn, "planned_need", "id_plan", "PN", 5)
+        conn.execute("INSERT INTO planned_need (id_plan, id_med, id_department, quantity, need_date, reason, "
+                     "entered_by, timestamp) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                     (id_plan, id_med, id_department, qty, day, reason, entered_by, _now()))
+        _log(conn, "NEED_PLANNED", f"{qty} x {id_med} prévus pour {id_department} le {day} : {reason}",
+             "recorded", id_plan)
+        return id_plan
+    return _write(db_path, work)
+
+
+MEDICATION_REQUIRED = ("id_med", "nom_reference", "INN_substance_active", "forme", "dosage", "unite_stock",
+                       "transfert_inter_services")
+
+
+def add_medication(medication, thresholds, db_path=DB_PATH):
+    """Nouveau médicament au catalogue + ses seuils pour LES CINQ emplacements (sinon invisible
+    pour les agents). `thresholds` = {id_department: (min_stock, max_stock, safety_stock)}."""
+    missing = [f for f in MEDICATION_REQUIRED if not str(medication.get(f, "")).strip()]
+    if missing:
+        raise ValueError(f"Champs obligatoires manquants : {missing}")
+    if medication["transfert_inter_services"] not in KNOWN_TRANSFER_RULES:
+        raise ValueError(f"Règle de transfert inconnue : {medication['transfert_inter_services']}")
+    absent = [d for d in LOCATIONS_REQUIRED if d not in thresholds]
+    if absent:
+        raise ValueError(f"Seuils manquants pour : {absent}")
+    for d, (mn, mx, sf) in thresholds.items():
+        if not (0 <= sf <= mn <= mx):
+            raise ValueError(f"Seuils invalides pour {d} : il faut 0 <= sécurité <= min <= max")
+
+    def work(conn):
+        if conn.execute("SELECT 1 FROM medication WHERE id_med = ?", (medication["id_med"],)).fetchone():
+            raise ValueError(f"{medication['id_med']} existe déjà")
+        cols = [c[1] for c in conn.execute("PRAGMA table_info(medication)").fetchall()]
+        row = {c: medication.get(c) for c in cols}
+        conn.execute(f"INSERT INTO medication ({', '.join(cols)}) VALUES ({', '.join('?' for _ in cols)})",
+                     [row[c] for c in cols])
+        for d, (mn, mx, sf) in thresholds.items():
+            conn.execute("INSERT INTO threshold (id_med, id_department, min_stock, max_stock, safety_stock) "
+                         "VALUES (?, ?, ?, ?, ?)", (medication["id_med"], d, int(mn), int(mx), int(sf)))
+        _log(conn, "MEDICATION_ADDED", f"{medication['id_med']} {medication['nom_reference']} "
+             f"{medication['dosage']} ajouté, seuils pour {len(thresholds)} emplacements", "recorded")
+        return medication["id_med"]
+    return _write(db_path, work)
+
+
+def advance_day(days=1, db_path=DB_PATH):
+    """Fait avancer l'horloge de la simulation : les lots expirent d'eux-mêmes et la fenêtre de
+    7 jours avance. Relancer ensuite le Forecast Agent puis les autres agents."""
+    n = _positive_int(days, "durée")
+
+    def work(conn):
+        old = _config_value(conn, "SIMULATION_DATE")
+        new = str((pd.to_datetime(old) + pd.Timedelta(days=n)).date())
+        conn.execute("UPDATE config SET value = ? WHERE parameter = 'SIMULATION_DATE'", (new,))
+        _log(conn, "CLOCK_ADVANCED", f"Date de simulation {old} -> {new}", "recorded")
+        return new
+    return _write(db_path, work)
 
 
 # ================================================================ lancement
