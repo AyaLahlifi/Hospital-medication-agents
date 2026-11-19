@@ -18,11 +18,17 @@ KNOWN_TRANSFER_RULES = {"autorise", "chaine_du_froid_obligatoire", "double_valid
 # ================================================================ PARTIE 1 : base de données
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS medication (
-    id_med TEXT PRIMARY KEY NOT NULL, nom_reference TEXT NOT NULL,
-    INN_substance_active TEXT NOT NULL, forme TEXT NOT NULL, dosage TEXT NOT NULL,
-    unite_stock TEXT NOT NULL, categorie TEXT, source_verification TEXT, notes TEXT,
-    specialite_exemple_maroc TEXT, code_ATC TEXT, conditionnement TEXT,
-    regime_reglementaire TEXT, stockage TEXT, transfert_inter_services TEXT NOT NULL);
+    id_med TEXT PRIMARY KEY NOT NULL, 
+    nom_reference TEXT NOT NULL,
+    INN_substance_active TEXT NOT NULL, 
+    forme TEXT NOT NULL, dosage TEXT NOT NULL,
+    unite_stock TEXT NOT NULL, categorie TEXT, 
+    source_verification TEXT, notes TEXT,
+    specialite_exemple_maroc TEXT, 
+    code_ATC TEXT, conditionnement TEXT,
+    regime_reglementaire TEXT, 
+    stockage TEXT, 
+    transfert_inter_services TEXT NOT NULL);
 
 CREATE TABLE IF NOT EXISTS department (
     id_department TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL,
