@@ -1,8 +1,3 @@
-"""Crée / recrée la base SQLite depuis les CSV de data/.
-
-Usage :  python db/seed.py          (garde la base existante, complète les tables vides)
-         python db/seed.py --reset  (supprime et reconstruit la base)
-"""
 import argparse
 import sys
 from pathlib import Path

@@ -1,14 +1,3 @@
-"""Saisie des événements par le pharmacien (en attendant les formulaires du dashboard).
-Après chaque événement, la prévision des 7 prochains jours est recalculée automatiquement.
-
-  python db/pharmacy.py delivery M008 PH01 LOT-2207 200 2027-12-31   livraison reçue
-  python db/pharmacy.py exit M001 D01 12                              sortie / consommation
-  python db/pharmacy.py discard B0037                                 destruction d'un lot
-  python db/pharmacy.py plan M003 D02 30 2026-10-14 "12 opérations"   besoin connu à l'avance
-  python db/pharmacy.py next-day [--days 3]                           avancer l'horloge
-  python db/pharmacy.py add-med nouveau_med.json                      nouveau médicament + seuils
-  python db/pharmacy.py status                                        état du jour
-"""
 import argparse
 import json
 import sys

@@ -1,25 +1,3 @@
-"""Forecast Agent : calcule chaque jour les besoins des 7 prochains jours (fenêtre glissante).
-
-Dans un vrai hôpital, personne ne « déclare » ses besoins de la semaine une fois pour toutes.
-Les besoins viennent de deux sources, combinées ici pour chaque (médicament, emplacement) :
-
-  1. la consommation habituelle, calculée sur l'historique des SORTIES (stock_movement, type EXIT)
-     des FORECAST_HISTORY_WEEKS dernières semaines :
-        expected = moyenne des semaines
-        low      = percentile FORECAST_LOW_PERCENTILE  (semaine calme)
-        high     = percentile FORECAST_HIGH_PERCENTILE (semaine chargée)
-  2. les besoins CONNUS (planned_need : traitements en cours, opérations programmées…) de la
-     fenêtre [date du jour, date du jour + 7 j], ajoutés aux trois scénarios car ils sont certains.
-
-Démarrage : tant que l'historique compte moins de FORECAST_MIN_WEEKS semaines, la consommation
-habituelle est remplacée par les besoins déclarés (expected_need.csv), ceux de la fenêtre ou, si
-la fenêtre est passée, la dernière semaine déclarée.
-
-Le résultat est écrit dans expected_need avec source = 'forecast_history' ou 'forecast_declared'.
-Tous les autres agents lisent expected_need comme avant : ils utilisent la prévision dès qu'elle
-existe pour un couple (règle unique de select_needs / source_surplus). Statistiques simples sur
-l'historique, pas d'apprentissage automatique.
-"""
 import math
 import sqlite3
 from contextlib import closing

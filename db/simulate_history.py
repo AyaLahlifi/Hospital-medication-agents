@@ -1,14 +1,3 @@
-"""Crée un historique de consommation SYNTHÉTIQUE pour la démonstration.
-
-Un vrai hôpital accumule cet historique au fil des semaines (chaque sortie saisie par le pharmacien).
-Notre dataset n'en contient pas : ce script génère des sorties passées (type EXIT) pour les N
-semaines avant la date de simulation, autour des besoins déclarés « expected » (variation aléatoire
-reproductible). Ces sorties sont PASSÉES : le stock actuel n'est pas modifié.
-Elles sont marquées reference = 'SYNTHETIC_HISTORY' pour ne jamais être confondues avec des vraies.
-
-Usage :  python db/simulate_history.py              (8 semaines)
-         python db/simulate_history.py --weeks 6
-"""
 import argparse
 import sqlite3
 import sys
