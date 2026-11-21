@@ -334,14 +334,3 @@ Other interpretation choices, to be confirmed by the team:
 - **`python db/seed.py --reset` restores the starting state** and erases recorded events. It is only for tests and demos.
 
 ---
-
-## 9. Next steps
-
-1. **Merge the Expiry agent** into the main branch (94 tests expected).
-2. **Coordinator** (Aya D.): every day and after each event, run the Forecast Agent and then the other agents; re-check the hard constraints; record proposals, rejections and escalations in `history`; handle approval (S11, S12, S13, S17, FR-10, FR-12, FR-13).
-3. **Streamlit dashboard** (Fatima Zahra):
-   - stock, alerts, requests, proposals, history, approval buttons;
-   - **event forms** (the same functions as `db/pharmacy.py`), a "Next day" button and a timeline of events;
-   - the animated simulator can be embedded with `st.components.v1.html`.
-4. Optional (§6.4): uniform-cost search, compared with greedy.
-5. Final report: architecture, rules, forecast, tests, limitations, and the interpretation choices above.
