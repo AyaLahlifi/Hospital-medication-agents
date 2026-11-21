@@ -3,8 +3,6 @@
 Prototype of a **knowledge-based multi-agent system** that manages and redistributes medicines between the departments of a simulated hospital (Morocco).
 The system tracks stock continuously, forecasts the needs of the next 7 days, detects shortages and expiries, ranks requests, proposes safe transfers between departments, and always leaves the final decision to the pharmacist.
 
-> No machine-learning model is trained. Decisions rely on facts (the database), explicit rules, hard constraints, simple statistics on history, and search. Every proposal and every rejection comes with its reason.
-
 **Status as of 19/11/2026**
 
 - 6 of 7 agents written: Stock, Priority, Planning, Redistribution, Forecast, Expiry. The Coordinator is still to do.
