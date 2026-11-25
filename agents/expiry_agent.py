@@ -1,4 +1,3 @@
-
 """Expiry optimization agent.
 
 Searches alternative feasible plans for each request in priority order.
