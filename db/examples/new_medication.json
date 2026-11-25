@@ -1,0 +1,11 @@
+{
+  "medication": {
+    "id_med": "M031", "nom_reference": "Ondansétron", "INN_substance_active": "ONDANSETRON",
+    "forme": "Comprimé", "dosage": "8 mg", "unite_stock": "boîte", "categorie": "Antiémétique",
+    "transfert_inter_services": "autorise",
+    "notes": "Exemple d'ajout par le pharmacien"
+  },
+  "thresholds": {
+    "D01": [10, 40, 5], "D02": [15, 60, 8], "D03": [10, 40, 5], "D04": [10, 40, 5], "PH01": [50, 200, 20]
+  }
+}

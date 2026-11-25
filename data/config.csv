@@ -16,3 +16,7 @@ REGULATORY_FRAMEWORK,Loi 17-04 (Code du médicament et de la pharmacie) + légis
 SAFETY_CHECK_SCENARIO,expected,"Scénario de demande utilisé pour la contrainte dure de surplus à la proposition et à l'approbation (low/expected/high)"
 EARLY_SHORTAGE_LEVEL,min_stock,"Niveau requis pour l'alerte de pénurie anticipée FR-06 (min_stock ou safety_stock)"
 HIGH_DEMAND_POLICY,flag,"S15 : transfert sûr dans le scénario de sécurité mais pas en demande forte -> flag (signaler) ou reject (rejeter)"
+FORECAST_HISTORY_WEEKS,8,"Forecast Agent : nombre de semaines de sorties utilisées pour estimer la consommation"
+FORECAST_MIN_WEEKS,4,"Forecast Agent : en dessous, on utilise les besoins déclarés (démarrage)"
+FORECAST_LOW_PERCENTILE,25,"Scénario low = percentile des semaines passées (semaine calme)"
+FORECAST_HIGH_PERCENTILE,90,"Scénario high = percentile des semaines passées (semaine chargée)"

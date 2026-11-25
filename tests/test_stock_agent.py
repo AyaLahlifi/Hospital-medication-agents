@@ -188,7 +188,7 @@ def test_surplus_rechecked_at_approval(db):                                     
     src = total(db, "M001", "D02")
     with pytest.raises(ValueError, match="surplus"):
         approve_recommendation(second, db_path=db)
-    assert total(db, "M001", "D02") == src                      # rien n'a bougé (rollback)
+    assert total(db, "M001", "D02") == src                      # rien n'a bougé 
 
 
 def test_proposal_must_match_request(db):
