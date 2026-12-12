@@ -1,0 +1,16 @@
+﻿scenario_id,scenario_name,setup,expected_behavior
+S1,Stock sous le minimum,M001/D01 : 12 < min 30 (autres couples aussi),Alerte de pénurie
+S2,Urgences demandent 15 ; Chirurgie a 20 transférables,R001 : D02 80 - sécurité 30 - réservé 30 = 20,Proposition de 15 u. D02→D01 ; Urgences passe à 27 (encore < min 30)
+S3,Transfert violant sécurité/besoins réservés,Candidat de 25 u. depuis D02 (surplus 20),Candidat rejeté avec explication
+S4,Deux services en concurrence,R001 (critique) et R007 (normal) sur M001 ; offre restante après R001 = 20 < 25,R001 servie d'abord ; R007 partielle/en attente ou escaladée
+S5,Lot proche de péremption,"M007/D02 (28/10), M024/D04, M022/PH01, M025/D02, M018/D01",Alerte ; lot éligible préféré (FEFO)
+S6,Lot périmé,"M007/D03, M008/PH01, M021/PH01, M023/D03",Lot signalé et exclu de tous les candidats
+S7,Aucun service n'a de surplus,R010 (M009) : D01/D03/D04 surplus 0 ; PH01 = 60,Pharmacie centrale proposée
+S8,Besoins connus -> stock résiduel insuffisant,R011 : M010/D04 stock 20 ≥ min 15 mais besoin attendu 25,Alerte pénurie anticipée
+S9,Stock au-dessus du maximum,"M015/D04 (320>240), M016/D02 (410>300)",Alerte de surstock
+S10,Quantité invalide,R005 (0) et R006 (-2),Demande rejetée
+S11,Demande critique mais sources non sûres,R009 (M008) : services sans surplus ; PH01 périmée,Aucun transfert ; escalade/réapprovisionnement
+S12,Approbation du pharmacien,R002 valide,Mise à jour atomique source/destination + historique
+S13,Rejet du pharmacien,R003 valide,Stocks inchangés ; rejet journalisé
+S14,"Deux plans faisables, coûts différents",R016 : D03 seul (coût 5) vs D02+D04 (coût 8) ; table transfer_cost,Plan à coût minimal (D03)
+S15,"Sûr en demande faible, non sûr en forte",R017 : surplus D03 M017 = 30 / 15 / 0 (low/expected/high) ; demande 10,Alerte de risque ou rejet selon la politique

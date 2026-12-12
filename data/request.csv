@@ -1,0 +1,19 @@
+﻿id_request,id_med,id_department,quantity,urgency,timestamp,status,test_note
+R001,M001,D01,15,critical,2026-10-11T09:00:00,pending,S2 exemple chiffré (Urgences ← Chirurgie) ; S4 ; S12
+R002,M002,D03,12,high,2026-10-11T09:05:00,pending,S12 : approbation pharmacien
+R003,M003,D02,10,normal,2026-10-11T09:10:00,pending,S13 : rejet pharmacien
+R004,M004,D04,8,low,2026-10-11T09:15:00,pending,Demande courante
+R005,M005,D01,0,critical,2026-10-11T09:20:00,rejected,S10 quantité nulle invalide
+R006,M006,D03,-2,normal,2026-10-11T09:25:00,rejected,S10 quantité négative invalide
+R007,M001,D04,25,normal,2026-10-11T09:30:00,pending,S4 demande concurrente de R001 (offre insuffisante)
+R008,M007,D01,10,high,2026-10-11T09:35:00,pending,"S5/S6 : lot proche péremption préféré, lot périmé D03 exclu"
+R009,M008,D03,6,critical,2026-10-11T09:40:00,pending,S11 : critique mais aucune source sûre -> escalade
+R010,M009,D02,14,normal,2026-10-11T09:45:00,pending,S7 : aucun service source -> Pharmacie centrale
+R011,M010,D04,12,high,2026-10-11T09:50:00,pending,S8 : pénurie anticipée (besoins connus)
+R012,M011,D03,8,critical,2026-10-11T09:55:00,pending,Insuline : chaîne du froid
+R013,M012,D01,10,normal,2026-10-11T10:00:00,pending,Demande courante
+R014,M013,D02,5,low,2026-10-11T10:05:00,pending,Demande courante
+R015,M014,D01,4,critical,2026-10-11T10:10:00,pending,Urgence vitale (adrénaline)
+R016,M006,D01,20,normal,2026-10-11T10:15:00,pending,S14 : 1 transfert D03 (coût 5) vs 2 transferts D02+D04 (coût 8)
+R017,M017,D01,10,normal,2026-10-11T10:20:00,pending,"S15 : sûr en demande faible/attendue, non sûr en demande forte"
+R018,M026,D03,10,critical,2026-10-11T10:25:00,pending,Stupéfiant : proposition valable seulement avec double validation pharmacien

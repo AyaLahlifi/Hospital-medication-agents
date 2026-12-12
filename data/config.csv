@@ -1,0 +1,22 @@
+﻿parameter,value,description
+SIMULATION_DATE,2026-10-11,Date fixe pour des tests d'expiration reproductibles
+NEAR_EXPIRY_DAYS,30,Fenêtre d'alerte de péremption proche (paramétrable)
+PLANNING_HORIZON_DAYS,7,Horizon des besoins (expected_need.expected_date = SIMULATION_DATE + 7 j)
+HOSPITAL_NAME,Hôpital provincial simulé (Maroc),Environnement fictif ; pas un hôpital réel
+COUNTRY,Maroc,Contexte local
+CURRENCY,MAD,Dirham marocain ; utilisé seulement si des coûts monétaires sont ajoutés
+DATA_STATUS,SYNTHETIC_QUANTITIES_REAL_CATALOGUE,"DCI/formes/dosages/spécialités = catalogue réel marocain ; stocks, lots, besoins, demandes = fictifs"
+PRIORITY_POLICY,critical > high > normal > low,"Politique de démonstration, non validée cliniquement"
+TRANSFER_APPROVAL_REQUIRED,true,Aucune modification de stock sans approbation du pharmacien
+EXPIRY_POLICY,FEFO,"First-Expired-First-Out : à éligibilité égale, le lot qui expire le plus tôt est servi en premier"
+CONTROLLED_SUBSTANCES_POLICY,double_validation_pharmacien,Stupéfiants/psychotropes : proposition jamais auto-exécutable ; double validation et traçabilité
+COLD_CHAIN_POLICY,2-8C,Médicaments thermosensibles (insuline) : transfert uniquement avec chaîne du froid respectée
+REFERENCE_SOURCE,medicament.ma / DMP (Ministère de la Santé),Base officielle des médicaments au Maroc à citer dans le rapport
+REGULATORY_FRAMEWORK,Loi 17-04 (Code du médicament et de la pharmacie) + législation stupéfiants/psychotropes,À citer précisément après vérification dans le rapport
+SAFETY_CHECK_SCENARIO,expected,"Scénario de demande utilisé pour la contrainte dure de surplus à la proposition et à l'approbation (low/expected/high)"
+EARLY_SHORTAGE_LEVEL,min_stock,"Niveau requis pour l'alerte de pénurie anticipée FR-06 (min_stock ou safety_stock)"
+HIGH_DEMAND_POLICY,flag,"S15 : transfert sûr dans le scénario de sécurité mais pas en demande forte -> flag (signaler) ou reject (rejeter)"
+FORECAST_HISTORY_WEEKS,8,"Forecast Agent : nombre de semaines de sorties utilisées pour estimer la consommation"
+FORECAST_MIN_WEEKS,4,"Forecast Agent : en dessous, on utilise les besoins déclarés (démarrage)"
+FORECAST_LOW_PERCENTILE,25,"Scénario low = percentile des semaines passées (semaine calme)"
+FORECAST_HIGH_PERCENTILE,90,"Scénario high = percentile des semaines passées (semaine chargée)"

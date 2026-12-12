@@ -1,0 +1,17 @@
+﻿scenario,statut,detail
+S1,PASS,"21 couples (med,lieu) sous le minimum, dont M001/D01 (12<30)"
+S2,PASS,"surplus M001: {'D02': 20, 'D03': 5, 'D04': 20, 'PH01': 10}; plan optimal=(4, ['D02'])"
+S3,PASS,candidat 25 > surplus Chirurgie (20) -> rejet
+S4,PASS,après R001 il reste 20 u. pour R007 (demande 25) -> demande non couverte
+S5,PASS,5 lots proches de péremption (<= 30 j)
+S6,PASS,"4 lots périmés exclus de l'éligible: ['B0037', 'B0045', 'B0127', 'B0139']"
+S7,PASS,"R010: aucun service source, Pharmacie centrale couvre 14"
+S8,PASS,M010/D04: stock 20 >= min 15 mais résiduel -5
+S9,PASS,"surstocks: [(('M015', 'D04'), 320), (('M016', 'D02'), 410)]"
+S10,PASS,"R005=0, R006<0"
+S11,PASS,R009 critique: aucune source sûre (dont PH01 périmée) -> escalade
+S12,PASS,"R002 faisable: (3, ['D02'])"
+S13,PASS,"R003 faisable: (3, ['D03'])"
+S14,PASS,plan 1 transfert D03 coût 5 < 2 transferts D02+D04 coût 8
+S15,PASS,"surplus D03 M017 par scénario: {'low': 30, 'expected': 15, 'high': 0}, demande 10"
+INTEGRITE,PASS,"FK, seuils, lots, besoins, requêtes OK"
