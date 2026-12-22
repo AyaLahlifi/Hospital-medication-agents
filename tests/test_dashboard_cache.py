@@ -222,7 +222,7 @@ def test_hospital_fragment_kept_except_on_the_stock_page(st, db, monkeypatch, pa
 def test_on_the_stock_page_a_chip_updates_the_detail_the_list_and_the_hospital(st, db):
     st.fragment = lambda function: function
     st.session_state["page"] = "stock"
-    for id_med, name in (("M003", "Ceftriaxone"), ("M006", "Oméprazole"), ("M001", "Paracétamol")):
+    for id_med, name in (("M003", "Ceftriaxone"), ("M006", "Omeprazole"), ("M001", "Paracetamol")):
         st.clear()
         zones.render_stock(db_path=db)
         zones.render_aside(db_path=db)
@@ -232,7 +232,7 @@ def test_on_the_stock_page_a_chip_updates_the_detail_the_list_and_the_hospital(s
         zones.render_aside(db_path=db)
         html = st.html()
         assert f"{name} · {id_med}</div>" in html                       # detail card
-        assert f'Hôpital en direct : {name}' in html                    # hospital
+        assert f'Live hospital: {name}' in html                         # hospital
         assert st.buttons()[f"aside_med_{id_med}"]["type"] == "primary"
         assert f'<div class="ml-srow sel" role="row"><div class="ml-stc name" role="cell">' \
                f'<span class="ml-sname">{name}</span>' in html            # selected row of the list

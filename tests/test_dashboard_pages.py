@@ -135,8 +135,8 @@ def test_next_id_expired_lots_and_hospital_view(db):
     view = data.hospital_view(stock["rows"], "M001", db)
     assert set(view) == {"D01", "D02", "D03", "D04", "PH01"}
     assert view["D01"]["stock"] == 12 and view["D01"]["min"] == 30 and view["D01"]["request"] == "R001"
-    assert zones.stock_state(view["D01"]["alert_types"]) == ("Pénurie", "bad")
-    assert zones.stock_state(view["PH01"]["alert_types"]) == ("Alerte précoce", "warn")
+    assert zones.stock_state(view["D01"]["alert_types"]) == ("Shortage", "bad")
+    assert zones.stock_state(view["PH01"]["alert_types"]) == ("Early alert", "warn")
 
 
 # ================================================================ hospital.py (pure SVG)
@@ -145,12 +145,22 @@ def test_hospital_svg_uses_the_real_states_and_escapes(db):
     view = data.hospital_view(stock["rows"], "M001", db)
     svg = hospital.hospital_svg(view, zones.stock_state, "Paracétamol")
     assert svg.startswith("<svg") and svg.endswith("</svg>")
-    assert "Urgences" in svg and "D01 · 12 boîte · min 30" in svg and "Pénurie · R001 en attente" in svg
-    assert "Alerte précoce" in svg and svg.count('class="ml-halo"') == 1          # one bad location
+    assert "Urgences" in svg and "D01 · 12 boîte · min 30" in svg and "Shortage · R001 pending" in svg
+    assert "Early alert" in svg and svg.count('class="ml-halo"') == 1             # one bad location
     view["D01"]["location"] = EVIL
     assert "<img" not in hospital.hospital_svg(view, zones.stock_state, EVIL)
     empty = hospital.hospital_svg({}, zones.stock_state)
-    assert "aucun seuil" in empty and "ml-halo" not in empty
+    assert "no threshold" in empty and "ml-halo" not in empty
+
+
+def test_three_people_walk_in_the_corridor_under_the_cards():
+    svg = hospital.hospital_svg({}, zones.stock_state)
+    for cls in ("ml-walk-a", "ml-walk-b", "ml-walk-c"):
+        assert svg.count(f'class="{cls}"') == 1
+    assert svg.count('class="ml-step"') == 3
+    assert svg.index('class="ml-people"') < svg.index('filter="url(#mlCard)"')    # cards stay on top
+    css = __import__("dashboard.style", fromlist=["css"]).css()
+    assert "@keyframes mlWalkA" in css and "prefers-reduced-motion" in css
 
 
 def test_cabinet_slots_follow_stock_over_max():
@@ -265,7 +275,7 @@ def test_request_and_ledger_tables_escape_every_value():
     row = {"id_request": EVIL, "time": "09:00", "medication": EVIL, "department": EVIL, "quantity": 3,
            "urgency": "critical", "status": "pending", "status_label": "En attente", "escalated": True}
     out = zones.requests_table_html([row])
-    assert "<img" not in out and "CRITIQUE" in out and "escaladée" in out
+    assert "<img" not in out and "CRITICAL" in out and "escalated" in out
     out = zones.ledger_html([{"time": EVIL, "type": "SORTIE", "medication": EVIL, "route": EVIL, "quantity": 1}])
     assert "<img" not in out
     out = zones.messages_html([{"ini": "St", "who": EVIL, "tag": EVIL, "tone": "evil", "time": "09:00", "text": EVIL}])
@@ -278,7 +288,7 @@ def test_movements_page_draws_the_form_and_records_through_dispatch(st, db, monk
     pills = {c[1]: c[2] for c in st.calls if c[0] == "pills"}
     assert pills["mv_type"] == ["exit", "delivery", "discard", "plan"]          # no direct transfer
     assert len(pills["mv_med"]) == 30 and pills["mv_loc"] == ["D01", "D02", "D03", "D04", "PH01"]
-    assert "Sortie (consommation) · Paracétamol · Urgences (stock 12, sécurité 10)" in st.html()
+    assert "Issue (consumption) · Paracetamol · Emergency Department (stock 12, safety 10)" in st.html()
     calls = []
     monkeypatch.setattr(actions, "record_movement", lambda *a, **k: calls.append((a, k)) or
                         {"ok": True, "message": "ok"})
@@ -301,7 +311,7 @@ def test_movement_written_for_real_from_the_screen(st, db, monkeypatch):
 def test_new_medication_page_defaults_and_dispatch(st, db, monkeypatch):
     zones.render_new_medication_page(db_path=db)
     html = st.html()
-    assert "identifiant attribué : M031" in html and "2 · Seuils pour les 5 lieux" in html
+    assert "assigned id: M031" in html and "2 · Thresholds for the 5 locations" in html
     keys = {c[1] for c in st.calls if c[0] == "number_input"}
     assert {f"nm_th_{l}_{f}" for l in ("D01", "D02", "D03", "D04", "PH01") for f in ("safety", "min", "max")} <= keys
     form = zones.new_medication_form({"nm_name": "X"})
@@ -327,8 +337,8 @@ def test_requests_page_and_aside_draw_without_writing(st, db, monkeypatch):
     zones.render_requests_page(db_path=db)
     zones.render_aside(db_path=db)
     html = st.html()
-    assert "R001" in html and "Rejetée à l’entrée" in html
-    assert "ml-hosp-svg" in html and "Messages des agents" in html and "R006 refusée" in html
+    assert "R001" in html and "Rejected at entry" in html
+    assert "ml-hosp-svg" in html and "Agent messages" in html and "R006 refused at entry" in html
     assert [k for k in st.buttons() if k.startswith("aside_med_")] == [f"aside_med_{m}" for m in zones.ASIDE_MEDICATIONS]
     assert Path(db).read_bytes() == before
 

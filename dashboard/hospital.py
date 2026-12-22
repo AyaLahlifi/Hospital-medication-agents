@@ -6,6 +6,10 @@ passed in by zones.py: for the selected medicine, the state of each location (st
 Stock page), the cabinet fill (usable stock / max_stock), the beacon colour and the label card
 (name, id, stock, min, state, open request). Nothing is invented: a location without data is drawn
 grey with '—'. Drawn with st.markdown (st.html removes inline SVG).
+
+Language: the fixed words of the drawing are English. The names inside the cards come from
+zones.py, which passes them already in English (zones.hospital_view_en); this module never
+translates nor reads the database.
 """
 import html
 
@@ -215,7 +219,7 @@ def hospital_svg(view, state_of, medication_label=""):
     request}}; state_of(alert_types) -> (label, tone) (zones.stock_state, the Stock page rule)."""
     e = html.escape
     out = ['<svg class="ml-hosp-svg" viewBox="70 95 960 600" role="img" '
-           f'aria-label="Hôpital en direct : {e(medication_label)}" xmlns="http://www.w3.org/2000/svg">'
+           f'aria-label="Live hospital: {e(medication_label)}" xmlns="http://www.w3.org/2000/svg">'
            '<defs><filter id="mlCard" x="-20%" y="-30%" width="140%" height="180%"><feDropShadow dx="0" dy="6" '
            'stdDeviation="6" flood-color="#14262e" flood-opacity=".16"/></filter>'
            '<filter id="mlGlow" x="-200%" y="-200%" width="500%" height="500%"><feGaussianBlur stdDeviation="5"/>'
@@ -241,9 +245,9 @@ def hospital_svg(view, state_of, medication_label=""):
             continue
         out.append(f'<polygon points="{g["pts"]}" fill="{fill}"' + (f' opacity="{op}"' if op != 1 else "") + "/>")
     out.append('<text x="0" y="0" font-family="JetBrains Mono, monospace" font-size="8.5" letter-spacing="1.6" '
-               'fill="#5f7179" opacity="0.75" transform="matrix(0.866 0.5 -0.866 0.5 315 294)">COULOIR PRINCIPAL</text>'
+               'fill="#5f7179" opacity="0.75" transform="matrix(0.866 0.5 -0.866 0.5 315 294)">MAIN CORRIDOR</text>'
                '<text x="307" y="485" text-anchor="middle" font-family="Bricolage Grotesque, sans-serif" '
-               'font-weight="800" font-size="11" fill="#9aa9b0">FOURNISSEUR</text>')
+               'font-weight="800" font-size="11" fill="#9aa9b0">SUPPLIER</text>')
     for loc in LOC_IDS:                                     # beacons (pulse when the state is bad)
         r, tone = ROOMS[loc], states[loc][1]
         x, y = P(r["x0"] + 0.35, r["y0"] + 0.05, H + 0.32)
@@ -264,9 +268,9 @@ def hospital_svg(view, state_of, medication_label=""):
         if v:
             name = v["location"]
             sub = f'{loc} · {_fmt(v["stock"])} {v["unit"]} · min {_fmt(v["min"])}'
-            status = label + (f' · {v["request"]} en attente' if v.get("request") else "")
+            status = label + (f' · {v["request"]} pending' if v.get("request") else "")
         else:
-            name, sub, status = loc, f"{loc} · aucun seuil", "—"
+            name, sub, status = loc, f"{loc} · no threshold", "—"
         out.append(f'<g transform="translate({ax:.1f} {ay:.1f})"><line x1="0" y1="18" x2="{fx - ax:.1f}" '
                    f'y2="{fy - ay:.1f}" stroke="#14262e" stroke-opacity="0.14" stroke-dasharray="2 3"/>'
                    f'<circle cx="{fx - ax:.1f}" cy="{fy - ay:.1f}" r="2.5" fill="#14262e" opacity="0.2"/>'
