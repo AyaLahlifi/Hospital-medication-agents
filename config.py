@@ -1,8 +1,10 @@
+import os
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent      # dossier contenant ce fichier
-DATA_DIR = ROOT / "data"                     # CSV source (versionnés dans Git)
-DB_PATH = ROOT / "db" / "hospital.db"        # généré par db/seed.py (ignoré par Git)
-RESULTS_DIR = ROOT / "results"               # sorties générées (ignorées par Git)
+ROOT = Path(__file__).resolve().parent
+DATA_DIR = ROOT / "data"
+
+DB_PATH = Path(os.environ.get("MEDILINK_DB_PATH", ROOT / "db" / "hospital.db"))
+RESULTS_DIR = ROOT / "results"
 
 SCENARIOS = ("low", "expected", "high")
