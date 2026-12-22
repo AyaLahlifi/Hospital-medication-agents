@@ -13,7 +13,7 @@ import pytest
 # imported first: it installs the streamlit fallback used when streamlit is not installed
 from test_dashboard_zones import FakeStreamlit, real_db_guard  # noqa: F401  (autouse guard)
 from agents.stock_agent import seed_database
-from dashboard import actions, data, zones
+from dashboard import actions, data, i18n, zones
 
 
 class StockFake(FakeStreamlit):
@@ -48,9 +48,9 @@ def _rows(db, **kwargs):
 
 # ---------------------------------------------------------------- pure builders
 def test_stock_state_follows_the_reference_order():
-    assert zones.stock_state(["CRITICAL", "SHORTAGE"]) == ("Critique", "bad")
-    assert zones.stock_state(["SHORTAGE"]) == ("Pénurie", "bad")
-    assert zones.stock_state(["EARLY"]) == ("Alerte précoce", "warn")
+    assert zones.stock_state(["CRITICAL", "SHORTAGE"]) == ("Critical", "bad")
+    assert zones.stock_state(["SHORTAGE"]) == ("Shortage", "bad")
+    assert zones.stock_state(["EARLY"]) == ("Early alert", "warn")
     assert zones.stock_state(["NEAR_EXPIRY"]) == ("OK", "ok")      # lot alert: shown on the lots
     assert zones.stock_state([]) == ("OK", "ok")
     assert zones.stock_state(None) == ("OK", "ok")
@@ -99,17 +99,16 @@ def test_detail_lots_are_fefo_and_only_with_quantity(db):
     assert positions == sorted(positions)                           # FEFO order kept
     for batch in lots.loc[lots["quantity"] <= 0, "batch_number"]:
         assert f">{batch}<" not in html
-    assert "Lots (FEFO : le plus proche de la péremption sort en premier)" in html
-    assert "Amoxicilline · M002" in html and "au scénario normal" in html
-    for label in ("Lieu", "Stock", "Sécurité", "Min", "Besoin 7 j", "Surplus", "État"):
+    assert "Lots (FEFO: the lot closest to expiry goes out first)" in html
+    assert "Amoxicillin · M002" in html and "7-day needs, normal scenario" in html
+    for label in ("Location", "Stock", "Safety", "Min", "7-day need", "Surplus", "State"):
         assert f">{label}<" in html
 
 
 def test_detail_rows_follow_the_reference_location_order(db):
     details = data.medication_stock_details("M002", db_path=db)
     html = zones.stock_detail_html(details, "normal")
-    names = [details["stock_by_location"].set_index("id_department").loc[loc, "location"]
-             for loc, _ in zones.STOCK_LOCATIONS]
+    names = [i18n.location(loc) for loc, _ in zones.STOCK_LOCATIONS]           # shown in English
     positions = [html.index(f'class="loc">{n}<') for n in names]
     assert positions == sorted(positions)
 
@@ -126,17 +125,17 @@ def test_lot_labels_expired_and_near_expiry():
     details = {"medication": {"id_med": "M9", "nom_reference": "Test"}, "lots": lots,
                "stock_by_location": pd.DataFrame(), "planning_horizon_days": 7}
     html = zones.stock_detail_html(details, "normal")
-    assert '<div class="ml-lot bad">' in html and "Périmé le 02/01/2026" in html
-    assert '<div class="ml-lot warn">' in html and "Expire le 20/01/2026 (15 j)" in html
-    assert "Expire le 01/06/2026 (147 j)" in html and ">B3<" in html   # empty batch -> id
-    assert "Aucun seuil défini pour ce médicament." in html
+    assert '<div class="ml-lot bad">' in html and "Expired on 02/01/2026" in html
+    assert '<div class="ml-lot warn">' in html and "Expires on 20/01/2026 (15 d)" in html
+    assert "Expires on 01/06/2026 (147 d)" in html and ">B3<" in html   # empty batch -> id
+    assert "No threshold defined for this medicine." in html
 
 
 def test_empty_lots_message():
     details = {"medication": {"id_med": "M9", "nom_reference": "Test"},
                "lots": pd.DataFrame(columns=["quantity"]), "stock_by_location": pd.DataFrame(),
                "planning_horizon_days": 7}
-    assert "Aucun lot en stock pour l’instant." in zones.stock_detail_html(details, "normal")
+    assert "No lot in stock yet." in zones.stock_detail_html(details, "normal")
 
 
 def test_every_value_is_escaped():
@@ -164,15 +163,15 @@ def test_page_draws_list_selection_and_detail(st, db):
     assert "stock-list-card" in keys and "stock-detail-card" in keys
     assert f"stock_rowsel_{selected}" in keys
     html = st.html()
-    assert "Paracétamol · M001" in html and "MÉDICAMENT" in html and "TOTAL" in html
-    assert "Cliquez une ligne pour le détail" in html
+    assert "Paracetamol · M001" in html and "MEDICINE" in html and "TOTAL" in html
+    assert "Click a row for the details" in html
 
     st.click("stock_pick_M002")                                      # click a row
     assert st.session_state["stock_selected_medication"] == "M002"
     st.clear()
     zones.render_stock("high", db_path=db)
     html = st.html()
-    assert "Amoxicilline · M002" in html and "au scénario chargé" in html
+    assert "Amoxicillin · M002" in html and "Busy scenario" in html
     assert "stock_rowsel_M002" in [c[1] for c in st.calls if c[0] == "container"]
 
 
@@ -200,7 +199,7 @@ def test_search_hides_rows_but_keeps_the_selected_detail(st, db):
     st.session_state["stock_search"] = "paracé"
     zones.render_stock(db_path=db)
     assert [k for k in st.buttons() if k.startswith("stock_pick_")] == ["stock_pick_M001"]
-    assert "Amoxicilline · M002" in st.html()                       # detail kept, as in the reference
+    assert "Amoxicillin · M002" in st.html()                        # detail kept, as in the reference
 
 
 def test_new_medication_button_navigates(st, db):
@@ -224,5 +223,5 @@ def test_chips_use_ids_and_real_names(st, db):
 
 def test_database_error_is_shown_not_raised(st, tmp_path):
     zones.render_stock(db_path=tmp_path / "absente.db")
-    assert "Impossible de charger le stock" in st.html()
+    assert "Unable to load the stock" in st.html()
     assert not (tmp_path / "absente.db").exists()

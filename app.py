@@ -3,8 +3,12 @@
 Run from the project folder:   streamlit run app.py
 
 Phase 2: visual foundation (menu, five pages, three-column layout).
-Phase 3: the 'Vue d'ensemble' page shows the real figures of dashboard.data.overview_data().
-Phase 4: the pharmacist's buttons ('Lancer la journée', 'Approuver', 'Rejeter') are switched on.
+Phase 3: the 'Overview' page shows the real figures of dashboard.data.overview_data().
+Phase 4: the pharmacist's buttons ('Start the day', 'Approve', 'Reject') are switched on.
+
+Language: English from the very first render, with no language switch. The database, data.py,
+actions.py and the agents keep their French values; dashboard.zones and dashboard.i18n translate
+what is shown. The scenario chosen in the menu is turned back into its id before any agent call.
 
 This file itself only READS the database. It checks it first (read-only connection), never runs
 a cycle, a forecast or a simulation, never creates or resets the database, and never approves
@@ -20,7 +24,7 @@ import streamlit as st
 from PIL import Image
 
 from config import ROOT
-from dashboard import actions, cache, data, zones
+from dashboard import actions, cache, data, i18n, zones
 from dashboard.style import css
 
 FAVICON = ROOT / "assets" / "logo" / "favicon.png"      # MediLink logo, 64 x 64 px
@@ -35,7 +39,7 @@ def page_icon():
         return None
 
 
-st.set_page_config(page_title="MediLink · Tableau de bord", page_icon=page_icon(), layout="wide",
+st.set_page_config(page_title="MediLink · Dashboard", page_icon=page_icon(), layout="wide",
                    initial_sidebar_state="expanded")
 st.markdown(css(), unsafe_allow_html=True)
 
@@ -47,11 +51,11 @@ page = zones.current_page()
 
 def selected_scenario(info):
     """Scenario chosen in the menu, read from st.session_state without changing it.
-    The widget stores a label ('Calme', 'Normal', 'Chargé'); the agents use an id
-    ('low', 'expected', 'high'). Missing, deselected or unknown -> configured scenario."""
-    label_to_id = {label: scenario_id for scenario_id, label in data.SCENARIO_LABELS.items()}
-    chosen = label_to_id.get(st.session_state.get("scenario_view"))
-    if chosen:
+    The widget stores an English label ('Quiet', 'Normal', 'Busy'); the agents use an id
+    ('low', 'expected', 'high'). An old French label ('Calme', 'Chargé') is still understood.
+    Missing, deselected or unknown -> configured scenario."""
+    chosen = i18n.scenario_id(st.session_state.get("scenario_view"))
+    if chosen in data.SCENARIO_LABELS:
         return chosen
     configured = (info or {}).get("scenario")
     return configured if configured in data.SCENARIO_LABELS else "expected"
@@ -67,15 +71,15 @@ if db_status["ok"] and page == "home":
         overview = cache.overview_data(selected_scenario(info))
     except Exception as err:        # unexpected error: clean message for render_home(), no traceback
         overview = {"ok": False,
-                    "error": f"erreur inattendue pendant la lecture des données ({type(err).__name__})."}
+                    "error": f"unexpected error while reading the data ({type(err).__name__})."}
     if overview.get("ok"):
         try:
             details = actions.pending_details()
         except Exception as err:    # proposals unreadable: no button at all, explicit red message
-            details_problem = ("Les propositions en attente n’ont pas pu être lues "
-                               f"({type(err).__name__}) : aucun bouton d’action n’est affiché.")
+            details_problem = ("The pending proposals could not be read "
+                               f"({type(err).__name__}): no action button is shown.")
 
-# 'Lancer la journée' is enabled only on a valid database; a click goes through zones._dispatch.
+# 'Start the day' is enabled only on a valid database; a click goes through zones._dispatch.
 zones.render_sidebar(page, info, zones.menu_badges(overview),     # None -> no badge (other pages)
                      actions_enabled=db_status["ok"])
 

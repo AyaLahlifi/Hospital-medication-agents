@@ -356,7 +356,7 @@ def test_click_from_an_older_page_is_refused_without_database(st, page, real_db_
     st.session_state["view_version"] = 1                            # another action happened since
     st.click("reject_REC001")                                        # real actions.reject_proposal
     assert st.session_state["flash"]["ok"] is False
-    assert "la page a changé" in st.session_state["flash"]["message"]
+    assert "the page changed" in st.session_state["flash"]["message"]
     assert real_db_guard == []                                       # refused before any database access
     assert buttons["reject_REC001"]["args"][1] == 0
 
@@ -424,15 +424,15 @@ def test_session_cycle_time_is_shown_and_not_hidden_by_an_older_database_value(s
     info["last_cycle"] = "2026-12-13T09:00:00"                      # older value read from the database
     spy("run_day", {"ok": True, "message": "ok", "finished_at": "2026-12-13T10:05:00"})
     _render_sidebar(st, page)
-    assert _sidebar_cycle_time(st) == ("09:00", "dernier cycle")
+    assert _sidebar_cycle_time(st) == ("09:00", "last cycle")
     st.click("btn_cycle")                                             # a cycle succeeds in this session
     assert st.session_state["last_cycle_session"] == "2026-12-13T10:05:00"
     _render_sidebar(st, page)                                         # info still holds 09:00
-    assert _sidebar_cycle_time(st) == ("10:05", "dernier cycle")
+    assert _sidebar_cycle_time(st) == ("10:05", "last cycle")
 
     overview["cards"] = []                                            # same time in the empty state
     _render_home(st, page)
-    assert "Dernier cycle à 10:05" in st.html()
+    assert "Last cycle at 10:05" in st.html()
 
     info["last_cycle"] = "2026-12-13T11:30:00"                      # a later cycle (other tab / CLI)
     _render_sidebar(st, page)
@@ -656,7 +656,7 @@ def test_first_stale_click_of_a_session_still_shows_the_refusal(st, page, real_d
     st.session_state["view_version"] = 1                             # no earlier result in this session
     _stale_click(old, "reject_REC001")
     assert st.session_state["flash"]["ok"] is False
-    assert "la page a changé" in st.session_state["flash"]["message"]
+    assert "the page changed" in st.session_state["flash"]["message"]
     assert "flash_last" not in st.session_state and real_db_guard == []
 
 
@@ -709,7 +709,7 @@ def test_stale_click_on_another_proposal_is_refused_explicitly(st, page, spy, mo
     _stale_click(old, "reject_REC002")                               # other proposal, older page
     flash = st.session_state["flash"]
     assert flash["ok"] is False and flash["warn"] is False and flash["message"] == zones.STALE_MESSAGE
-    assert "REC001" not in flash["message"] and "Aucune modification" in flash["message"]
+    assert "REC001" not in flash["message"] and "Nothing was changed" in flash["message"]
     assert flash["id_reco"] == "REC002" and len(spy.calls) == 1 and real_db_guard == []
 
 
