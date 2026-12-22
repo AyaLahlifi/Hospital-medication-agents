@@ -37,7 +37,7 @@ flowchart TD
 Requires Python 3.12 (recommended).
 
 ```bash
-git clone <REPOSITORY_URL>
+git clone <https://github.com/AyaLahlifi/Hospital-medication-agents.git>
 cd Hospital-medication-agents
 python -m venv .venv
 source .venv/bin/activate        # Windows: .venv\Scripts\activate
