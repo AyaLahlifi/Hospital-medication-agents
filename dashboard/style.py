@@ -69,7 +69,7 @@ AGENTS = [
      "does": "Redistribution Agent: tests every source against the hard constraints."},
     {"ini": "Ex", "name": "Expiry",
      "does": "Expiry Agent: builds the plan by greedy search "
-             "(need covered, then expiry, transfers, cost: order §5.2)."},
+             "(need covered first, then expiry, number of transfers, cost)."},
     {"ini": "Co", "name": "Coord.",
      "does": "Coordinator: re-checks everything and sends the proposals. The pharmacist decides."},
 ]
@@ -162,7 +162,7 @@ def css():
 }}
 
 header[data-testid="stHeader"] {{
-    background: transparent;
+    background: {c['page']};     /* opaque band: scrolled content no longer shows behind the sidebar arrow */
 }}
 
 .block-container {{
@@ -1332,10 +1332,39 @@ section[data-testid="stSidebar"] *:has(> .st-key-side_controls) {{ margin-top: a
 .ml-added {{ display: flex; justify-content: space-between; gap: 8px; border-radius: 10px; padding: 8px 10px;
     background: {c['soft']}; border: 1px solid {c['border_soft']}; font-size: 13px; margin-top: 6px; }}
 .ml-added span {{ font-size: 12px; color: {c['muted']}; }}
+
+/* ---------- sidebar toggle (Streamlit 1.66 DOM, checked in the browser) ----------
+   OPEN: the collapse arrow is [data-testid="stSidebarCollapseButton"], inside the sidebar header,
+   on the right of the menu. Streamlit hides it until the pointer is over the sidebar: keep it visible.
+   COLLAPSED: Streamlit moves the sidebar off screen with a transform and shows the expand arrow
+   [data-testid="stExpandSidebarButton"] at the left of the page header. The fixed menu width above
+   (width / min-width 278px !important) kept the hidden sidebar's 278px in the layout, so the page and
+   its header (with the arrow) stayed 278px to the right: release that width when collapsed.
+   The page scrolls under the header; a transparent header let headings and cards show through behind
+   the arrow, so the header band has the page colour (see 'header[data-testid="stHeader"]' above). */
+section[data-testid="stSidebar"] [data-testid="stSidebarCollapseButton"] {{ visibility: visible !important; }}
+.stApp:has([data-testid="stExpandSidebarButton"]) section[data-testid="stSidebar"] {{
+    width: 0 !important; min-width: 0 !important; }}
+
+/* Hide the Enter-to-submit helper text */
+.st-key-login-card [data-testid="InputInstructions"] {{
+    display: none !important;
+}}
+
+/* Hide duplicate native password reveal controls */
+.st-key-login-card input[type="password"]::-ms-reveal,
+.st-key-login-card input[type="password"]::-ms-clear {{
+    display: none !important;
+}}
+
+.st-key-login-card input[type="password"]::-webkit-credentials-auto-fill-button {{
+    visibility: hidden !important;
+    display: none !important;
+    pointer-events: none !important;
+}}
+
 </style>
 """
-
-
 
 
 
@@ -1353,3 +1382,201 @@ def nav_badges_css(badges):
             continue
         rules.append(f'.st-key-nav .st-key-nav_{page_id} button::after {{ content: "{value}"; }}')
     return "<style>\n" + "\n".join(rules) + "\n</style>"
+
+def extra_css():
+    """CSS of the 24/12 additions (agent filter, readable messages, transfers, notifications,
+    restock, quick view, login, reports). Injected by app.py after css(); visual rules only."""
+    c, f = COLORS, FONTS
+    agent_names = "".join(
+        f'.st-key-agent_{a["ini"]} button::after {{ content: "{a["name"]}"; }}\n' for a in AGENTS)
+    avatar = {"St": "#0d8a7c", "Fc": "#5b7fa6", "Pr": "#7a6aa8", "Pl": "#a87700", "Rd": "#3f8f7f",
+              "Ex": "#9a6b4f", "Co": "#14262e"}
+    selected = "".join(
+        f'.st-key-agent_{k} button[kind="primary"], .st-key-agent_{k} button[data-testid="stBaseButton-primary"] '
+        f'{{ background: {v} !important; border-color: {v} !important; color: #fff !important; }}\n'
+        for k, v in avatar.items())
+    return f"""
+<style>
+/* ---------- agents: filter buttons ---------- */
+.st-key-agents-panel, .st-key-messages-panel {{ background: {c['panel']}; border: 1px solid {c['border']};
+    border-radius: 16px; padding: 12px; gap: 8px !important; }}
+.st-key-agents-panel [data-testid="stMarkdownContainer"], .st-key-messages-panel [data-testid="stMarkdownContainer"] {{
+    margin-bottom: 0 !important; }}
+.ml-agents-title {{ display: flex; justify-content: space-between; align-items: baseline; gap: 8px; flex-wrap: wrap; }}
+.st-key-agent-filter {{ display: grid !important; grid-template-columns: repeat(8, minmax(0, 1fr)); gap: 4px !important; }}
+.st-key-agent-filter > div {{ width: auto !important; min-width: 0; }}
+.st-key-agent-filter button {{ width: 100%; min-height: 54px !important; padding: 6px 2px 18px !important;
+    border-radius: 12px !important; border: 1px solid {c['border']} !important; background: {c['soft']} !important;
+    color: {c['text']} !important; position: relative; transition: transform .12s ease, box-shadow .12s ease; }}
+.st-key-agent-filter button p {{ font-family: {f['title']} !important; font-weight: 800 !important; font-size: 13px !important; }}
+.st-key-agent-filter button::after {{ position: absolute; left: 0; right: 0; bottom: 4px; font-size: 9.5px;
+    font-weight: 600; color: {c['muted']}; text-align: center; white-space: nowrap; overflow: hidden; }}
+.st-key-agent-filter button:hover {{ transform: translateY(-1px); box-shadow: 0 6px 14px -10px rgba(20,38,46,.6); }}
+.st-key-agent-filter button[kind="primary"]::after, .st-key-agent-filter button[data-testid="stBaseButton-primary"]::after {{
+    color: rgba(255,255,255,.85); }}
+.st-key-agent_all button::after {{ content: "agents"; }}
+.st-key-agent_all button[kind="primary"], .st-key-agent_all button[data-testid="stBaseButton-primary"] {{
+    background: {c['accent']} !important; border-color: {c['accent']} !important; color: #fff !important; }}
+{agent_names}{selected}
+/* ---------- agent messages ---------- */
+.ml-msg-top {{ display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }}
+.ml-msg-who {{ font-size: 12px; font-weight: 700; color: {c['accent_dark']}; background: {c['accent_soft']};
+    border-radius: 99px; padding: 2px 10px; }}
+.ml-msg-role {{ font-size: 12px; color: {c['muted']}; }}
+.st-key-msg-days {{ flex-direction: row !important; align-items: center; gap: 6px !important; background: {c['soft']};
+    border-radius: 12px; padding: 4px; }}
+.st-key-msg-days > div {{ width: auto !important; }}
+.st-key-msg-days [data-testid="stElementContainer"]:has(.ml-msg-day) {{ flex: 1 1 auto; }}
+.st-key-msg-days button {{ min-height: 30px !important; padding: 0 12px !important; border-radius: 9px !important; }}
+.ml-msg-day {{ text-align: center; font-family: {f['mono']}; font-size: 11.5px; font-weight: 600; letter-spacing: .04em;
+    color: {c['text']}; }}
+.ml-msg-day span {{ color: {c['accent_dark']}; }}
+.ml-msgs {{ max-height: 520px !important; }}
+.ml-msg-title {{ font-weight: 700; font-size: 12.5px; margin-top: 2px; color: {c['text']}; }}
+.ml-msg-facts {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 2px 10px; margin: 6px 0 0; }}
+.ml-msg-facts div {{ min-width: 0; }}
+.ml-msg-facts dt {{ font-size: 10px; text-transform: uppercase; letter-spacing: .06em; color: {c['muted']}; font-weight: 600; }}
+.ml-msg-facts dd {{ margin: 0; font-size: 12px; font-weight: 600; overflow-wrap: anywhere; }}
+details.ml-msg-more {{ margin-top: 6px; font-size: 12px; }}
+details.ml-msg-more summary {{ cursor: pointer; font-size: 11.5px !important; font-weight: 700; color: {c['accent_dark']};
+    list-style: none; }}
+details.ml-msg-more summary::-webkit-details-marker {{ display: none; }}
+details.ml-msg-more summary::before {{ content: "▸ "; }}
+details.ml-msg-more[open] summary::before {{ content: "▾ "; }}
+.ml-msg-sec {{ margin-top: 6px; }}
+.ml-msg-sec b {{ font-size: 11px; text-transform: uppercase; letter-spacing: .05em; color: {c['muted']}; }}
+.ml-msg-sec ul {{ margin: 2px 0 0; padding-left: 16px; }}
+.ml-msg-sec li {{ font-size: 12px; margin: 1px 0; }}
+.ml-msg-orig {{ margin-top: 6px; padding: 6px 8px; border-radius: 8px; background: {c['panel']};
+    border: 1px dashed {c['border']}; font-size: 11.5px; color: {c['muted']}; }}
+.ml-msg-orig b {{ display: block; font-size: 10px; text-transform: uppercase; letter-spacing: .06em; }}
+.st-key-msg-foot {{ flex-direction: row !important; align-items: center; flex-wrap: wrap; gap: 8px !important; }}
+.st-key-msg-foot > div {{ width: auto !important; }}
+.st-key-msg-foot button {{ min-height: 30px !important; padding: 0 12px !important; font-size: 12px !important; }}
+
+/* ---------- live hospital: transfers ---------- */
+.ml-pill.warn {{ color: {c['warn_text']}; border-color: {c['warn_border']}; background: {c['warn_soft']}; }}
+.ml-pill.ok {{ color: {c['ok_text']}; border-color: {c['ok_border']}; background: {c['ok_soft']}; }}
+.st-key-hosp_full_btn {{ position: absolute; right: 12px; top: 10px; z-index: 5; width: auto !important; }}
+.st-key-hosp-card {{ position: relative; }}
+.st-key-hosp-card .ml-hosp-hud {{ justify-content: flex-start; right: 120px; }}
+.st-key-hosp_full_btn button {{ min-height: 30px !important; padding: 0 10px !important; font-size: 12px !important;
+    background: rgba(255,255,255,.95) !important; border: 1px solid {c['border']} !important; border-radius: 99px !important; }}
+.st-key-hosp-xfers {{ padding: 4px 12px 12px; gap: 4px !important; }}
+.ml-xfer-head {{ display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: 13px; flex-wrap: wrap; padding-top: 6px; }}
+.ml-xfer-head span {{ color: {c['muted']}; font-size: 12px; }}
+.st-key-hosp-xfers button {{ width: 100%; justify-content: flex-start !important; min-height: 32px !important;
+    border-radius: 10px !important; text-align: left; }}
+.st-key-hosp-xfers button p {{ font-size: 12px !important; text-align: left; }}
+.st-key-hosp-xfers button[kind="primary"], .st-key-hosp-xfers button[data-testid="stBaseButton-primary"] {{
+    background: {c['accent_soft']} !important; color: {c['accent_dark']} !important; border-color: {c['accent']} !important; }}
+.ml-xfer-empty, .ml-xfer-more {{ font-size: 12px; color: {c['muted']}; padding: 4px 2px; }}
+/* route key (the map itself carries no text: quantities and statuses are in the Transfers list) */
+.ml-key {{ display: inline-block; width: 16px; height: 0; margin: 0 5px 0 4px; vertical-align: middle;
+    border-top: 2.5px dashed {c['warn']}; }}
+.ml-key.done {{ border-top-style: solid; border-top-color: {c['ok']}; }}
+.ml-route-legend {{ display: inline-block; font-size: 11.5px; line-height: 1.5; border-radius: 12px; }}
+.ml-dlg-legend {{ margin: 4px 0 2px; }}
+.ml-route-bar {{ padding: 0 12px 8px; }}
+.ml-route-dot {{ pointer-events: none; }}
+
+.ml-hosp-big {{ background: {c['hospital']}; border-radius: 14px; border: 1px solid {c['border']}; margin: 6px 0; }}
+.ml-hosp-big svg.ml-hosp-svg {{ width: 100%; height: auto; max-height: 62vh; min-width: 0; }}
+.st-key-dlg-med-chips {{ flex-direction: row !important; flex-wrap: wrap; gap: 6px !important; }}
+.st-key-dlg-med-chips > div {{ width: auto !important; }}
+.st-key-dlg-med-chips button {{ min-height: 32px !important; border-radius: 99px !important; padding: 0 12px !important; }}
+.st-key-dlg-med-chips button[kind="primary"], .st-key-dlg-med-chips button[data-testid="stBaseButton-primary"] {{
+    background: {c['accent_soft']} !important; color: {c['accent_dark']} !important; border-color: {c['accent']} !important; }}
+
+/* ---------- notifications (Overview) ---------- */
+.st-key-notify-alerts, .st-key-notify-card {{ background: {c['panel']}; border: 1px solid {c['border']}; border-radius: 16px; padding: 14px 16px;
+    gap: 8px !important; }}
+.st-key-notify-card [data-testid="stMarkdownContainer"], .st-key-notify-alerts [data-testid="stMarkdownContainer"] {{ margin-bottom: 0 !important; }}
+.st-key-notify-alerts {{ margin-top: 4px; }}
+.ml-req-table tr.ml-row-new td {{ background: {c['accent_soft']}; }}
+[class*="st-key-card_view_"] button {{ min-height: 30px !important; padding: 0 10px !important; font-size: 12px !important; }}
+[class*="st-key-note_row_"] {{ flex-direction: row !important; align-items: center; gap: 10px !important;
+    border-radius: 12px; padding: 8px 10px; background: {c['soft']}; border: 1px solid {c['border_soft']}; }}
+[class*="st-key-note_row_"] > div:first-child {{ flex: 1 1 auto; min-width: 0; }}
+[class*="st-key-note_row_"] > div {{ width: auto !important; }}
+[class*="st-key-note_row_"] button {{ min-height: 32px !important; padding: 0 12px !important; font-size: 12.5px !important;
+    white-space: nowrap; }}
+.ml-note-item {{ display: flex; gap: 10px; align-items: flex-start; }}
+.ml-note-item .ml-dot {{ margin-top: 6px; flex: none; }}
+.ml-note-title {{ font-weight: 700; font-size: 13px; }}
+.ml-note-text {{ font-size: 12.5px; color: {c['muted']}; }}
+.ml-subhead {{ font-size: 11px; text-transform: uppercase; letter-spacing: .07em; font-weight: 700; color: {c['muted']};
+    margin-top: 6px; }}
+.ml-impact {{ display: flex; flex-wrap: wrap; gap: 6px; margin: 2px 0 6px; }}
+.ml-impact span {{ font-size: 11.5px; border-radius: 8px; padding: 3px 8px; background: {c['soft']};
+    border: 1px solid {c['border_soft']}; }}
+.ml-impact span.bad {{ background: {c['bad_soft']}; border-color: {c['bad_border']}; color: {c['bad_text']}; }}
+.ml-impact span.ok {{ background: {c['ok_soft']}; border-color: {c['ok_border']}; color: {c['ok_text']}; }}
+.ml-impact em {{ font-style: normal; color: {c['muted']}; }}
+
+/* ---------- decision card explanations ---------- */
+.ml-why {{ display: flex; flex-direction: column; gap: 3px; }}
+.ml-why-head {{ font-weight: 700; color: {c['text']}; }}
+.ml-why-row {{ display: grid; grid-template-columns: 150px minmax(0, 1fr); gap: 8px; }}
+.ml-why-row b {{ font-size: 11px; text-transform: uppercase; letter-spacing: .05em; color: {c['muted']}; }}
+.ml-why-row.warn span {{ color: {c['warn_text']}; font-weight: 600; }}
+.ml-card-why.ml-own {{ border-left: 3px solid {c['warn']}; padding-left: 8px; color: {c['text']}; }}
+
+/* ---------- restock, comparison ---------- */
+.st-key-restock-card, .st-key-compare-card {{ background: {c['panel']};
+    border: 1px solid {c['border']}; border-radius: 16px; padding: 14px 16px; gap: 10px !important; }}
+.st-key-restock-card [data-testid="stMarkdownContainer"], .st-key-compare-card [data-testid="stMarkdownContainer"] {{
+    margin-bottom: 0 !important; }}
+.st-key-rq-form {{ display: grid !important; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px !important; }}
+.st-key-rq-form > div {{ width: auto !important; }}
+.st-key-rq-actions, .st-key-report-actions, .st-key-req-toolbar {{ flex-direction: row !important; flex-wrap: wrap;
+    gap: 8px !important; align-items: center; }}
+.st-key-rq-actions > div, .st-key-report-actions > div, .st-key-req-toolbar > div {{ width: auto !important; }}
+.ml-mini-table {{ width: 100%; border-collapse: collapse; font-size: 12.5px; }}
+.ml-mini-table th {{ text-align: left; font-size: 11px; color: {c['muted']}; font-weight: 600; padding: 5px 6px;
+    border-bottom: 1px solid {c['border']}; }}
+.ml-mini-table td {{ padding: 6px; border-bottom: 1px solid {c['line']}; }}
+.ml-mini-table td.num, .ml-mini-table th.num {{ text-align: right; font-family: {f['mono']}; }}
+.ml-mini-table tr.bad td:first-child {{ border-left: 3px solid {c['bad']}; }}
+.ml-mini-table tr.warn td:first-child {{ border-left: 3px solid {c['warn']}; }}
+.ml-status {{ display: inline-block; font-size: 11px; font-weight: 700; border-radius: 6px; padding: 1px 6px;
+    background: {c['soft']}; border: 1px solid {c['border']}; }}
+.ml-status.bad {{ color: {c['bad_text']}; background: {c['bad_soft']}; border-color: {c['bad_border']}; }}
+.ml-status.warn {{ color: {c['warn_text']}; background: {c['warn_soft']}; border-color: {c['warn_border']}; }}
+.ml-status.ok {{ color: {c['ok_text']}; background: {c['ok_soft']}; border-color: {c['ok_border']}; }}
+
+/* ---------- sidebar: search, user ---------- */
+.st-key-global-search {{ gap: 4px !important; margin-top: 8px; }}
+.st-key-global-search [data-baseweb="input"] {{ border-radius: 10px !important; background: {c['soft']} !important; }}
+.st-key-global-search button {{ width: 100%; justify-content: flex-start !important; min-height: 34px !important;
+    border-radius: 10px !important; }}
+.st-key-global-search button p {{ font-size: 12px !important; text-align: left; }}
+.ml-search-empty {{ font-size: 12px; color: {c['muted']}; padding: 2px 4px; }}
+.st-key-user-strip {{ flex-direction: row !important; align-items: center; gap: 8px !important; background: {c['soft']};
+    border-radius: 12px; padding: 6px 8px; margin-top: 8px; }}
+.st-key-user-strip > div {{ width: auto !important; }}
+.st-key-user-strip [data-testid="stElementContainer"]:has(.ml-user) {{ flex: 1 1 auto; min-width: 0; }}
+.ml-user {{ font-size: 12.5px; font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }}
+.ml-user span {{ display: block; font-size: 11px; font-weight: 600; color: {c['muted']}; text-transform: capitalize; }}
+.st-key-user-strip button {{ min-height: 30px !important; padding: 0 10px !important; font-size: 12px !important; }}
+.st-key-next_day_ok button, .st-key-next_day_cancel button {{ min-height: 34px !important; }}
+
+/* ---------- login ---------- */
+.ml-login-brand {{ display: flex; flex-direction: column; align-items: center; gap: 6px; text-align: center; margin-bottom: 6px; }}
+.ml-login-brand img {{ width: 64px; height: 64px; }}
+.ml-login-title {{ font-family: {f['title']}; font-weight: 800; font-size: 26px; letter-spacing: -.02em; }}
+.ml-login-sub {{ font-size: 13.5px; color: {c['muted']}; }}
+.st-key-login-card {{ max-width: 430px; margin: 6vh auto 0; background: {c['panel']}; border: 1px solid {c['border']};
+    border-radius: 20px; padding: 28px 28px 22px; box-shadow: 0 24px 60px -32px rgba(20,38,46,.45); gap: 12px !important; }}
+.st-key-login-card [data-testid="stMarkdownContainer"] {{ margin-bottom: 0 !important; }}
+.st-key-login-card [data-testid="stForm"] {{ border: none; padding: 0; }}
+.st-key-login-card [data-baseweb="input"] {{ border-radius: 10px !important; background: {c['soft']} !important; min-height: 42px; }}
+.st-key-login-card label p {{ font-size: 12.5px !important; font-weight: 700 !important; }}
+.st-key-login-card [data-testid="stFormSubmitButton"] button {{ width: 100%; min-height: 44px; border-radius: 10px;
+    background: {c['accent']} !important; border-color: {c['accent']} !important; color: #fff !important; font-weight: 700; }}
+.ml-login-note {{ font-size: 11.5px; color: {c['muted']}; text-align: center; line-height: 1.45; }}
+.ml-login-steps {{ font-size: 12.5px; background: {c['accent_soft']}; color: {c['accent_dark']}; border-radius: 12px;
+    padding: 10px 12px; }}
+.ml-pw-rules {{ font-size: 12px; color: {c['muted']}; margin-top: -4px; }}
+</style>
+"""

@@ -29,6 +29,7 @@ from agents.coordinator import pending_proposals
 from agents.planning_agent import run_planning
 from agents.priority_agent import run_priority
 from agents.stock_agent import RULE_CODES, run_scenario
+from dashboard import plain
 from config import DATA_DIR, DB_PATH
 
 # Tables the dashboard needs. They are created by db/seed.py (stock_agent.SCHEMA).
@@ -171,7 +172,7 @@ def sidebar_info(db_path=DB_PATH):
     sim = simulation_date(db_path)
     return {
         "sim_date": sim,
-        "day_number": day_number(sim, initial_simulation_date()),
+        "day_number": day_number(sim, config_value("SIMULATION_START", db_path) or initial_simulation_date()),
         "date_label": date_label_fr(sim),
         "last_cycle": last_cycle_time(db_path),
         "scenario": configured_scenario(db_path),
@@ -747,7 +748,8 @@ def movements_ledger(limit=80, db_path=DB_PATH):
                          f"{locations.get(dst['id_department'], dst['id_department'])}")
         elif kind == "DELIVERY":
             route = f"{SUPPLIER} → {route}"
-        day = day_number(m["movement_date"], initial_simulation_date())
+        day = day_number(m["movement_date"],
+                         config_value("SIMULATION_START", db_path) or initial_simulation_date())
         rows.append({"id_movement": m["id_movement"], "type": MOVEMENT_LABELS.get(kind, kind), "kind": kind,
                      "time": (f"J{day} " if day else "") + str(m["timestamp"])[11:16],
                      "medication": meds.get(m["id_med"], (m["id_med"], ""))[0], "route": route,
@@ -776,7 +778,8 @@ def agent_messages(limit=30, db_path=DB_PATH):
         if e["event_type"] == "REQUEST_REJECTED":          # 'reason. Données reçues : {python dict}'
             text = _rejected_request_text(text, meds, locations)
         rows.append({"id_event": e["id_event"], "time": str(e["timestamp"])[11:16], "ini": ini, "who": who,
-                     "tag": tag, "tone": tone, "text": text})
+                     "tag": tag, "tone": tone, "text": text,
+                     "plain": plain.explain(e["event_type"], str(e["details"] or ""), meds, locations)})
     return {"ok": True, "rows": rows}
 
 

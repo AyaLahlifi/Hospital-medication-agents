@@ -47,6 +47,49 @@ streamlit run app.py             # open the dashboard
 ```
 
 `python db/seed.py --reset` restores the initial data and **erases all recorded events and decisions**.
+The dashboard never does this: it has no reset button (see "Reset view" below).
+
+### Windows (PowerShell)
+
+```powershell
+cd C:\path\to\Hospital-medication-agents-main
+py -3.12 -m venv .venv
+.\.venv\Scripts\Activate.ps1          # if blocked: Set-ExecutionPolicy -Scope Process Bypass
+python -m pip install -r requirements.txt
+if (-not (Test-Path db\hospital.db)) { python db\seed.py }   # only the first time
+streamlit run app.py
+```
+
+## Dashboard
+
+- **Sign-in.** On the first start the dashboard asks for an administrator account (user name and a
+  password of at least 8 characters, typed twice). The administrator adds pharmacist and read-only
+  accounts in the menu, *Tools*. Accounts are stored as salted PBKDF2 hashes in `db/security.db`
+  (never in `hospital.db`); five wrong passwords lock an account for five minutes. This is a local
+  prototype sign-in, **not** hospital-grade authentication (no HTTPS by itself, no single sign-on,
+  no two-factor authentication; anyone with access to the computer can read the database files).
+- **Run agents** runs one agent cycle; **Next day** moves the simulated date forward by one day after a
+  confirmation (it can run the agents right after if the box is ticked); **Reset view** only clears
+  filters, selections and open panels — it never touches the database.
+- **Overview**: key figures, *Needs your attention* (pending decisions, proposals out of date,
+  uncovered requests), decision cards with organised explanations (checks, risks, plan, the agent's
+  record in a fold, and why a department was not used as a sender) and an *if approved* estimate,
+  and alerts with one action each.
+- **Agent messages** (right column): one button per agent (St, Fc, Pr, Pl, Rd, Ex, Co) and *All*,
+  messages grouped by simulated day, short summary first and *Why · details* for the checks, risks,
+  plan and the agent's original record.
+- **Live hospital**: real transfers only (awaiting approval / approved today) and their route for the
+  selected medicine; *Expand* opens a large view.
+- **Requests → Restock**: shortages and uncovered quantities, then a request that the agents handle at
+  their next run (stock only increases when a supplier delivery is recorded in Movements).
+- **Stock**: list, detail with FEFO lots and an expiry line (expired lots → disposal form), Quiet / Normal / Busy comparison.
+- **Movements**: events and the movement ledger.
+- **Roles**: admin (everything + accounts), pharmacist (all pharmacy actions), viewer (read only: every write
+  button is disabled and refused again on the server side).
+- **Search** (menu): medicines, request ids and batch numbers (a GS1 barcode scanner works too).
+
+Every write goes through `dashboard/actions.py` (page-version check, database check, one write at a
+time) and the existing agent functions. Details of the 24/12 changes: `CHANGES.md`.
 
 ## Command line
 
