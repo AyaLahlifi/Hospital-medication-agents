@@ -17,6 +17,13 @@ after every attempt, so a second click from the same page is refused (stale_page
 These controls are OFF unless app.py turns them on (actions_enabled / details), so this file
 alone changes nothing on screen.
 
+24/12: the right column shows the agents as filter buttons and their messages by simulated
+day (dashboard.timeline), the hospital shows real transfers (dashboard.insights) and the robot walks (dashboard.live); the
+menu has Next day (with confirmation) and Reset view (interface state only); Overview, Stock,
+Movements and Requests gained notifications, impact preview, quick view, scenario
+comparison and the restock form. All reads are read-only;
+all writes still go through _dispatch() -> dashboard.actions.
+
 Language: the dashboard is shown in ENGLISH from the first render. data.py, actions.py, the agents
 and the database keep their French values; every French value that reaches the screen is
 translated HERE, at display time, through dashboard.i18n (by its key whenever one exists:
@@ -33,7 +40,7 @@ from numbers import Integral
 import pandas as pd
 import streamlit as st
 
-from dashboard import actions, cache, data, hospital, i18n
+from dashboard import live, actions, cache, data, hospital, i18n, insights, timeline
 from dashboard.data import SCENARIO_LABELS
 from config import DB_PATH, ROOT
 from dashboard.style import AGENTS, PAGE_IDS, PAGES, nav_badges_css
@@ -79,6 +86,15 @@ def current_page():
     return st.session_state["page"]
 
 
+READ_ONLY_HELP = "Read-only account: this action is disabled."
+
+
+def can_write():
+    """False for a read-only (viewer) account. The same rule is enforced again on the server side
+    by security.audited around every write of dashboard.actions."""
+    return (st.session_state.get("user") or {}).get("role") != "viewer"
+
+
 def _go(page_id):
     st.session_state["page"] = page_id
 
@@ -113,6 +129,45 @@ def render_sidebar(page_id, info, badges=None, actions_enabled=False):
             _render_simulation_controls(info, actions_enabled)
 
 
+NEXT_DAY_KEY = "next_day_confirm"          # session data: the confirmation box is open
+
+# Interface state that "Reset view" clears. Only filters, selections, open panels and
+# confirmation boxes: never the login, the page version, the last result or any database value.
+RESET_VIEW_KEYS = ("alerts_all", "msg_routine", "stock_search", "stock_alerts_only", "stock_selected_medication", "scenario_view",
+                   "msg_agent", "msg_day", "msg_limit", "hosp_dialog", "quick_view", "global_search",
+                   "restock_open", "compare_open",
+                   NEXT_DAY_KEY, "couriers", "cycle_confirm_pending")
+
+
+def _ask_next_day():
+    st.session_state[NEXT_DAY_KEY] = True
+
+
+def _cancel_next_day():
+    st.session_state.pop(NEXT_DAY_KEY, None)
+
+
+def _reset_view():
+    """'Reset view': back to the default screen. Only interface state is cleared; the database
+    is not opened, so nothing can be erased or changed."""
+    state = st.session_state
+    for key in list(state.keys()):
+        if key in RESET_VIEW_KEYS or str(key).startswith(("confirm_", "mv_", "rq_")):
+            try:
+                del state[key]
+            except KeyError:
+                pass
+    state["page"] = "home"
+    state["flash"] = {"ok": True, "kind": "reset_view", "id_reco": None, "rendered_version": None,
+                      "warn": False, "hint": None,
+                      "message": "View reset: filters, selections and open panels cleared. "
+                                 "The database was not changed."}
+
+
+def _open_hospital_dialog():
+    st.session_state["hosp_dialog"] = True
+
+
 def _render_simulation_controls(info, actions_enabled=False):
     if info is None:
         st.markdown('<div class="ml-day">DATABASE UNAVAILABLE</div>', unsafe_allow_html=True)
@@ -131,7 +186,7 @@ def _render_simulation_controls(info, actions_enabled=False):
 
     # 'Start the day' runs ONE real cycle, only on click (decision D2), through _dispatch.
     version = view_version()
-    st.button("Start the day", key="btn_cycle", type="primary", disabled=not actions_enabled,
+    st.button("Run agents", key="btn_cycle", type="primary", disabled=not actions_enabled,
               use_container_width=True, on_click=_dispatch, args=("cycle", version),
               help="Runs one real cycle of the agents: proposals and escalations. No stock is changed.")
     # Session key "cycle_confirm_pending" (data) is distinct from the button key "cycle_confirm"
@@ -146,12 +201,33 @@ def _render_simulation_controls(info, actions_enabled=False):
                       on_click=_dispatch, args=("cycle_confirmed", version))   # fresh version (this render)
         cancel_col.button("Cancel", key="cycle_cancel", use_container_width=True,
                           on_click=_cancel_cycle_confirm)
-    # Visible for the layout; they do nothing until their phase (10: next day, D8: reset).
+    # Next day: one day forward through actions.next_day() (confirmation first, page-version
+    # protection, process lock). Reset view: interface state only, the database is never touched.
+    asking = bool(st.session_state.get(NEXT_DAY_KEY)) and actions_enabled
     col1, col2 = st.columns(2, gap="small")
-    col1.button("Next day", key="btn_next", disabled=True, use_container_width=True,
-                help="Moves the simulation date forward by one day (phase 10)")
-    col2.button("Restart", key="btn_reset", disabled=True, use_container_width=True,
-                help="Reset postponed (decision D8)")
+    col1.button("Next day", key="btn_next", disabled=not actions_enabled or asking, use_container_width=True,
+                on_click=_ask_next_day, help="Moves the simulated date forward by one day, after confirmation.")
+    col2.button("Reset view", key="btn_reset", use_container_width=True, on_click=_reset_view,
+                help="Clears filters, selections and open panels. The database is not changed.")
+    if asking:
+        sim = info.get("sim_date")
+        try:
+            nxt = (date.fromisoformat(sim) + timedelta(days=1)).isoformat()
+        except (TypeError, ValueError):
+            nxt = None
+        day_n = info.get("day_number")
+        st.markdown(
+            f'<div class="ml-confirm" role="alert"><b>Move to {_e("Day " + str(day_n + 1) + " · ") if day_n else ""}'
+            f'{_e(i18n.date_label(nxt)) if nxt else "the next day"}?</b><br>Lots may expire. Pending '
+            'proposals stay pending and are checked again when you approve them. This cannot be undone '
+            'from the dashboard.</div>', unsafe_allow_html=True)
+        if hasattr(st, "checkbox"):
+            st.checkbox("Run the agents for the new day", key="next_day_run_agents",
+                        help="Runs one agent cycle right after the date change (same as 'Run agents').")
+        ok_col, cancel_col = st.columns(2, gap="small")
+        ok_col.button("Confirm", key="next_day_ok", type="primary", use_container_width=True,
+                      on_click=_dispatch, args=("next_day", version))
+        cancel_col.button("Cancel", key="next_day_cancel", use_container_width=True, on_click=_cancel_next_day)
 
     # Scenario = display only (decision D5). Default: the scenario configured for the agents.
     # The widget shows English labels; app.selected_scenario() turns the label back into the id
@@ -442,6 +518,97 @@ def render_stock(scenario="expected", db_path=DB_PATH):
         return
     with st.container(key="stock-detail-card"):
         st.markdown(stock_detail_html(details, i18n.scenario(scenario)), unsafe_allow_html=True)
+        render_lot_actions(details, db_path)
+        render_scenario_compare(selected, db_path)
+
+
+def expiry_summary(details, near_days=30):
+    """(text, expired locations) for the lots of one medicine (details["lots"], read by data.py):
+    expired lots with stock and lots expiring within `near_days`. Shown in the Stock detail card,
+    next to the FEFO lots: no separate expiry page."""
+    lots = details.get("lots")
+    if lots is None or lots.empty:
+        return "", []
+    expired, near, units, places = 0, 0, 0, []
+    for lot in lots.to_dict("records"):
+        qty, days = lot.get("quantity"), lot.get("days_remaining")
+        if _missing(qty) or float(qty) <= 0 or _missing(days):
+            continue
+        if int(days) < 0:
+            expired += 1
+            units += int(qty)
+            if lot.get("id_department") not in places:
+                places.append(lot.get("id_department"))
+        elif int(days) <= near_days:
+            near += 1
+    parts = []
+    if expired:
+        parts.append(f"{expired} expired lot{'s' if expired > 1 else ''} ({units} units) to dispose of")
+    if near:
+        parts.append(f"{near} lot{'s' if near > 1 else ''} expiring within {near_days} days")
+    return " · ".join(parts), places
+
+
+def render_lot_actions(details, db_path=DB_PATH):
+    """Expiry of the selected medicine, under its FEFO lots: a one-line summary and, for an
+    expired lot, a shortcut to the disposal form of Movements (navigation only)."""
+    try:
+        near = _positive_int(data.config_value("NEAR_EXPIRY_DAYS", db_path))
+        text, places = expiry_summary(details, near or 30)
+    except Exception:
+        return
+    if not text:
+        return
+    st.markdown(f'<div class="ml-confirm" role="status">{_e(text)}</div>', unsafe_allow_html=True)
+    id_med = (details.get("medication") or {}).get("id_med")
+    can_act = (st.session_state.get("user") or {}).get("role") != "viewer"
+    for loc in places[:3]:
+        st.button(f"Dispose of the expired lots · {_loc_name(loc)}", key=f"lot_discard_{_widget_key(id_med)}_{loc}",
+                  on_click=open_movement, args=("discard", id_med, loc), disabled=not can_act)
+
+
+def _toggle_compare():
+    st.session_state["compare_open"] = not st.session_state.get("compare_open", False)
+
+
+def compare_html(per_scenario):
+    """Table location x scenario (7-day need, surplus, state) of one medicine. per_scenario:
+    {scenario_id: medication_stock_details()} computed by the agents through the cache."""
+    heads = "".join(f'<th class="num" colspan="2">{_e(i18n.scenario(sid))}</th>' for sid in per_scenario)
+    sub = "".join('<th class="num">Need</th><th class="num">Surplus</th>' for _ in per_scenario)
+    frames = {sid: {r["id_department"]: r for r in d["stock_by_location"].to_dict("records")}
+              for sid, d in per_scenario.items() if d.get("ok")}
+    body = []
+    for loc, _ in STOCK_LOCATIONS:
+        cells = []
+        for sid in per_scenario:
+            r = frames.get(sid, {}).get(loc)
+            if r is None:
+                cells.append('<td class="num">—</td><td class="num">—</td>')
+                continue
+            label, tone = stock_state(r.get("alert_types"))
+            cells.append(f'<td class="num">{_e(_fmt_qty(r.get("reserved_need")))}</td>'
+                         f'<td class="num"><span class="ml-status {tone}" title="{_e(label)}">'
+                         f'{_e(_fmt_qty(r.get("potential_surplus")))}</span></td>')
+        body.append(f'<tr><td>{_e(_loc_name(loc))}</td>{"".join(cells)}</tr>')
+    return ('<table class="ml-mini-table"><thead><tr><th>Location</th>' + heads + '</tr><tr><th></th>' + sub
+            + "</tr></thead><tbody>" + "".join(body) + "</tbody></table>")
+
+
+def render_scenario_compare(id_med, db_path=DB_PATH):
+    """Quiet / Normal / Busy side by side for the selected medicine. Same agent calculation and
+    the same cache as the rest of the page (one entry per scenario, kept until the data change)."""
+    opened = bool(st.session_state.get("compare_open"))
+    st.button("Hide the scenario comparison" if opened else "Compare Quiet · Normal · Busy", key="compare_btn",
+              icon=":material/compare_arrows:", on_click=_toggle_compare,
+              help="7-day need and transferable surplus of this medicine in the three demand scenarios")
+    if not opened:
+        return
+    per = {sid: cache.medication_stock_details(id_med, db_path=db_path, scenario=sid) for sid in SCENARIO_LABELS}
+    with st.container(key="compare-card"):
+        st.markdown('<div class="ml-stock-h3">Demand scenarios · need over the planning horizon and surplus a '
+                    'location could give (colour = stock state in that scenario)</div>', unsafe_allow_html=True)
+        st.markdown(compare_html(per), unsafe_allow_html=True)
 
 
 def search_rows(rows, search):
@@ -457,7 +624,7 @@ def search_rows(rows, search):
     return rows[mask]
 
 
-def render_page_body(page_id, overview=None, info=None, details=None, scenario="expected"):
+def render_page_body(page_id, overview=None, info=None, details=None, scenario="expected", extras=None):
     """Sections of the selected page, in the same order as the reference.
     Stock: the real Stock page (scenario = the one chosen in the menu, display only, decision D5).
     Home: real data when overview (data.overview_data()) is given; details:
@@ -476,13 +643,13 @@ def render_page_body(page_id, overview=None, info=None, details=None, scenario="
         render_new_medication_page()
         return
     if page_id == "home" and overview is not None:
-        render_home(overview, info, details)
+        render_home(overview, info, details, extras=extras)
         return
     for title, content, phase in PAGE_SECTIONS[page_id]:
         st.markdown(
             f'<section class="ml-panel"><div class="ml-panel-head">'
             f'<h2 class="ml-h2">{html.escape(title)}</h2>'
-            f'<span class="ml-note">phase {phase}</span></div>'
+            '</div>'
             f'<div class="ml-empty">{html.escape(content)}</div></section>',
             unsafe_allow_html=True,
         )
@@ -619,7 +786,7 @@ def _line_note(line):
     return " · ".join(notes)
 
 
-def card_html(card):
+def card_html(card, own_requests=None):
     """One decision card, built only from a card of overview_data()["cards"]. Pure HTML:
     the Approuver / Rejeter buttons are native widgets drawn under it by render_card_actions()."""
     urgency = card.get("urgency")
@@ -655,12 +822,51 @@ def card_html(card):
             text += f" · {_e(i18n.text(reason))}"
         parts.append(f'<div class="ml-card-escalation">{text}</div>')
     for explanation in card.get("explanations", []):
-        parts.append(f'<div class="ml-card-why">{_e(i18n.text(explanation))}</div>')
-    if card.get("rejected"):
-        parts.append(f'<div class="ml-card-why">Excluded: '
-                     f'{_e(" · ".join(i18n.text(x) for x in card["rejected"]))}</div>')
+        parts.append(explanation_html(explanation, card))
+    parts.append(rejected_html(card, own_requests))
     parts.append("</article>")
     return "".join(parts)
+
+
+def explanation_html(text, card):
+    """One agent explanation of a decision card, organised like the agent messages (same
+    formatter, dashboard.timeline): checks, risks and plan; the full agent text is kept in a fold."""
+    meds = {card.get("id_med"): _med_name(card.get("med"))}
+    c = timeline.card({"event_type": "RECOMMENDATION_EXPLAINED", "details": text}, meds, None)
+    sections = dict(c.get("sections") or [])
+    if not sections.get("Checks passed"):                    # not an agent sentence we know: as it is
+        return f'<div class="ml-card-why">{_e(i18n.text(text))}</div>'
+    facts = dict(c.get("facts") or [])
+    rows = [f'<div class="ml-why-head">{_e(facts.get("Route"))} · batch {_e(facts.get("Batch"))}</div>']
+    for head in ("Checks passed", "Risks and warnings", "Plan chosen by the Expiry Agent"):
+        lines = sections.get(head)
+        if lines:
+            tone = " warn" if head == "Risks and warnings" else ""
+            rows.append(f'<div class="ml-why-row{tone}"><b>{_e(head)}</b><span>{_e(" · ".join(l.rstrip(".") for l in lines))}</span></div>')
+    rows.append(f'<details class="ml-msg-more"><summary>Agent record</summary>'
+                f'<div class="ml-msg-orig">{_e(i18n.text(text))}</div></details>')
+    return '<div class="ml-card-why ml-why">' + "".join(rows) + "</div>"
+
+
+def rejected_html(card, own_requests=None):
+    """Departments the Redistribution Agent did not use for this request. A department with its
+    own open request for the same medicine gets one clear sentence (rule SOURCE_HAS_OPEN_REQUEST);
+    the other reasons stay in one line. own_requests: {(id_med, id_department): [id_request]}."""
+    own, others = [], []
+    med = _med_name(card.get("med")) or "this medicine"
+    for item in card.get("rejected") or []:
+        m = re.match(r"^(.*) \(a sa propre demande\)$", str(item))
+        if m:
+            loc = _loc_name(m.group(1))
+            loc_id = next((k for k, v in i18n.LOCATIONS.items() if v == loc), None)
+            ids = [r for r in (own_requests or {}).get((card.get("id_med"), loc_id), []) if r != card.get("id_request")]
+            own.append(timeline.own_request_sentence(loc, med, ids))
+        else:
+            others.append(i18n.text(item))
+    out = "".join(f'<div class="ml-card-why ml-own">{_e(x)}</div>' for x in own)
+    if others:
+        out += f'<div class="ml-card-why">Not used as senders: {_e(" · ".join(others))}</div>'
+    return out
 
 
 def empty_cards_html(last_cycle):
@@ -696,7 +902,7 @@ def home_html(overview, info, settings):
             + _panel("Alerts", alerts_note, alerts_html(top)))
 
 
-def render_home(overview, info, details=None):
+def render_home(overview, info, details=None, extras=None):
     """Draw the 'Overview' page. Every dynamic value is escaped in the *_html() builders.
     Without details (phase 3 app.py) the page is exactly home_html(): no action button."""
     if not overview or not overview.get("ok") or details is None:
@@ -707,6 +913,14 @@ def render_home(overview, info, details=None):
     if incomplete:
         st.markdown(cycle_alert_html(incomplete), unsafe_allow_html=True)
     st.markdown(kpi_html(overview.get("kpis") or {}, kpi_settings()), unsafe_allow_html=True)
+    stock_rows, own = None, None
+    if extras:                       # app.py only: notifications and impact read the database
+        render_notifications(overview, details, info, extras.get("db_path", DB_PATH))
+        stock_rows = extras.get("stock_rows")
+        own = {}
+        for rid, (med, loc, status) in timeline.request_index(extras.get("db_path", DB_PATH)).items():
+            if status in ("pending", "partially_fulfilled"):
+                own.setdefault((med, loc), []).append(rid)
 
     with st.container(key="decide-card"):                # the white card of the reference
         st.markdown('<div class="ml-panel-head"><h2 class="ml-h2">To decide now</h2>'
@@ -717,12 +931,129 @@ def render_home(overview, info, details=None):
             st.markdown(empty_cards_html(effective_last_cycle(info)), unsafe_allow_html=True)
         version = view_version()
         for card in cards:
-            st.markdown(card_html(card), unsafe_allow_html=True)
+            st.markdown(card_html(card, own), unsafe_allow_html=True)
+            if stock_rows is not None and card.get("lines"):
+                st.markdown(impact_html(insights.impact(card.get("id_med"), card.get("destination"),
+                                                        card.get("lines"), stock_rows)), unsafe_allow_html=True)
+            if extras:
+                st.button(f"Medicine details · {_med_name(card.get('med'))}", key=f"card_view_{_widget_key(card.get('id_request'))}",
+                          on_click=open_quick_view, args=(card.get("id_med"),), icon=":material/info:")
             render_card_actions(card, details, version, approvals_blocked=bool(incomplete))
 
     rows, top = overview.get("alerts") or [], overview.get("alerts_top") or []
+    if extras:
+        render_alerts(rows, top)
+        return
     alerts_note = f"{len(top)} of {len(rows)}" if len(rows) > len(top) else ""
     st.markdown(_panel("Alerts", alerts_note, alerts_html(top)), unsafe_allow_html=True)
+
+
+def impact_html(rows):
+    """'If approved' estimate under a decision card: usable stock before -> after for the
+    senders (against their safety stock) and the receiving department (against its minimum)."""
+    if not rows:
+        return ""
+    parts = []
+    for r in rows:
+        tone = "ok" if r["ok"] else "bad"
+        word = "sends" if r["role"] == "sender" else "receives"
+        parts.append(f'<span class="{tone}"><b>{_e(_loc_name(r["id_department"]))}</b> {word}: '
+                     f'{_e(r["before"])} → {_e(r["after"])} <em>({_e(r["limit_label"])} {_e(r["limit"])})</em></span>')
+    return ('<div class="ml-impact" title="Estimate on the displayed usable stock; the Stock Agent checks '
+            'everything again when you approve."><span><em>If approved (estimate)</em></span>' + "".join(parts) + "</div>")
+
+
+def open_quick_view(id_med):
+    if id_med:
+        st.session_state["quick_view"] = id_med
+
+
+def _note_row(key, tone, title, text, button=None):
+    """One notification: dot, title, text and at most one action button (label, callback, args)."""
+    with st.container(key=f"note_row_{key}"):
+        st.markdown(f'<div class="ml-note-item"><span class="ml-dot {tone}"></span><div><div class="ml-note-title">'
+                    f'{_e(title)}</div><div class="ml-note-text">{_e(text)}</div></div></div>', unsafe_allow_html=True)
+        if button:
+            label, callback, args = button
+            st.button(label, key=f"note_btn_{key}", on_click=callback, args=args)
+
+
+def notifications(overview, details, changes):
+    """What needs the pharmacist, from the overview, the pending proposals and the changes since
+    the last agent run: [(key, tone, title, text, button)]. Pure: no Streamlit call."""
+    items = []
+    pending = sum(len(v) for v in (details or {}).values())
+    if pending:
+        items.append(("pending", "warn", f"{pending} proposal{'s' if pending > 1 else ''} wait for your decision",
+                      "Approve or reject them below, in “To decide now”. Nothing moves without you.", None))
+    if changes.get("count") and changes.get("last_cycle"):
+        what = ", ".join(f"{n} {k}{'s' if n > 1 and not k.endswith('s') else ''}" for k, n in changes["kinds"].items())
+        items.append(("stale", "warn", "Proposals may be out of date",
+                      f"Recorded after the last agent run at {str(changes['last_cycle'])[11:16]}: {what}. "
+                      "Run the agents again to recalculate.",
+                      ("Run agents", _dispatch, ("cycle", view_version()))))
+    for card in overview.get("cards") or []:
+        esc = card.get("escalation")
+        if esc and esc.get("unmet"):
+            items.append((f"esc_{_widget_key(card['id_request'])}", "bad",
+                          f"{card['id_request']}: {esc['unmet']} of {esc['need']} units not covered",
+                          f"{_med_name(card.get('med'))} for {_loc_name(card.get('destination'))}: no department can "
+                          "safely supply them. A restock is needed.",
+                          ("Restock", open_restock, (card.get("id_med"), card.get("destination"), esc["unmet"],
+                                                     card.get("urgency")))))
+    return items
+
+
+def render_notifications(overview, details, info, db_path=DB_PATH):
+    """Notification centre of the Overview: the actions waiting for the pharmacist. The alerts
+    themselves stay in the Alerts panel below (one system, no duplicate)."""
+    try:
+        changes = insights.changes_since_last_cycle(db_path)
+    except Exception:
+        changes = {}
+    items = notifications(overview, details, changes)
+    if not effective_last_cycle(info):
+        items.insert(0, ("nocycle", "warn", "The agents have not run yet",
+                         "Click “Run agents” to get today's transfer proposals.",
+                         ("Run agents", _dispatch, ("cycle", view_version()))))
+    with st.container(key="notify-card"):
+        st.markdown(f'<div class="ml-panel-head"><h2 class="ml-h2">Needs your attention</h2>'
+                    f'<span class="ml-note">{len(items)} item{"s" if len(items) != 1 else ""}</span></div>',
+                    unsafe_allow_html=True)
+        if not items:
+            st.markdown('<div class="ml-empty">Nothing is waiting for you: no pending proposal, no uncovered '
+                        'request, and the proposals are up to date.</div>', unsafe_allow_html=True)
+        for key, tone, title, text, button in items:
+            _note_row(key, tone, title, text, button)
+
+
+def _toggle_all_alerts():
+    st.session_state["alerts_all"] = not st.session_state.get("alerts_all", False)
+
+
+def render_alerts(rows, top):
+    """The Alerts panel with one action per alert: expired lot -> disposal form, other alerts ->
+    medicine details (Quick view)."""
+    show_all = bool(st.session_state.get("alerts_all"))
+    shown = rows if show_all else top
+    with st.container(key="notify-alerts"):
+        st.markdown(f'<div class="ml-panel-head"><h2 class="ml-h2">Alerts</h2><span class="ml-note">'
+                    f'{len(shown)} of {len(rows)}</span></div>', unsafe_allow_html=True)
+        if not rows:
+            st.markdown('<div class="ml-empty">No alert at the moment.</div>', unsafe_allow_html=True)
+            return
+        for n, r in enumerate(sorted(shown, key=lambda r: -r.get("rank", 0))):
+            tone = r.get("colour") if r.get("colour") in ALERT_COLOURS else "warn"
+            title = f"{_med_name(r.get('med'))} · {_loc_name(r.get('id_department') or r.get('loc'))}"
+            text = f"{alert_label(r)} · {r.get('value')}"
+            if r.get("kind") == "EXPIRED":
+                button = ("Dispose", open_movement, ("discard", r.get("id_med"), r.get("id_department")))
+            else:
+                button = ("View", open_quick_view, (r.get("id_med"),))
+            _note_row(f"alert_{n}", tone, title, text, button)
+        if len(rows) > len(top):
+            st.button("Show fewer alerts" if show_all else f"Show all {len(rows)} alerts", key="alerts_all_btn",
+                      on_click=_toggle_all_alerts)
 
 
 # ================================================================ Phase 4: pharmacist actions
@@ -894,6 +1225,12 @@ def _dispatch(kind, rendered_version, id_reco=None):
                     rendered_version=rendered_version,
                     current_version=current,
                 )
+                if result.get("ok"):
+                    # The robot walk is QUEUED (not started): it plays when the Live hospital view
+                    # is opened. Only the movements already recorded are queued; the approval is
+                    # never called again to show it. Names in English (display only).
+                    moves = [(src, dst, qty, _med_name(name)) for src, dst, qty, name in result.get("moves") or []]
+                    live.queue_walk(state.setdefault(COURIERS, {}), id_reco, moves)
 
         elif kind == "reject":
             result = actions.reject_proposal(
@@ -914,6 +1251,21 @@ def _dispatch(kind, rendered_version, id_reco=None):
         elif kind == "new_med":
             result = actions.add_new_medication(
                 new_medication_form(state),
+                rendered_version=rendered_version,
+                current_version=current,
+            )
+
+        elif kind == "next_day":
+            result = actions.next_day(
+                bool(state.get("next_day_run_agents")),
+                rendered_version=rendered_version,
+                current_version=current,
+            )
+
+        elif kind == "request":
+            form = restock_form(state)
+            result = actions.submit_request(
+                form["id_med"], form["id_department"], form["quantity"], form["urgency"],
                 rendered_version=rendered_version,
                 current_version=current,
             )
@@ -953,6 +1305,23 @@ def _dispatch(kind, rendered_version, id_reco=None):
         "message": result.get("message"),
         "hint": result.get("hint"),
     }
+
+    if kind == "next_day":
+        state.pop(NEXT_DAY_KEY, None)
+        if result.get("ok"):
+            state.pop("msg_day", None)                       # the messages follow the new day
+            state.pop(COURIERS, None)
+            if result.get("cycle_finished_at"):
+                state["last_cycle_session"] = result["cycle_finished_at"]
+                state.pop("cycle_incomplete", None)
+            elif result.get("interrupted"):
+                state["cycle_incomplete"] = {"message": (result.get("cycle") or {}).get("message"),
+                                             "diagnostic": result.get("diagnostic")}
+
+    if kind == "request" and result.get("ok"):
+        state["restock_last"] = result.get("id_request")
+        for key in ("rq_qty",):
+            state.pop(key, None)
 
     if kind == "new_med":
         state["nm_errors"] = result.get("errors") or []
@@ -1036,6 +1405,14 @@ def render_flash():
     flash = st.session_state.pop("flash", None)
     if flash:
         st.markdown(flash_html(flash), unsafe_allow_html=True)
+        # Also a pop-up in the corner: the result stays visible when the click was made lower on
+        # the page (decision cards, forms), where the message at the top is out of view.
+        if hasattr(st, "toast"):
+            variant = "ok" if flash.get("ok") else ("warn" if flash.get("warn") else "bad")
+            title = {"ok": "Done", "warn": "Confirmation required", "bad": "Not done"}[variant]
+            icon = {"ok": ":material/check_circle:", "warn": ":material/warning:", "bad": ":material/error:"}[variant]
+            text = str(i18n.text(flash.get("message")) or "").replace("*", "").replace("_", " ")
+            st.toast(f"**{title}.** {text}", icon=icon)
 
 
 def cycle_alert_html(incomplete):
@@ -1057,7 +1434,7 @@ def cycle_alert_html(incomplete):
 REQUEST_STATUS_TONES = {"pending": "warn", "partially_fulfilled": "warn", "fulfilled": "ok", "rejected": "bad"}
 
 
-def requests_table_html(rows):
+def requests_table_html(rows, highlight=None):
     """'All requests' (pure HTML, escaped): request + time, medicine, department, quantity,
     urgency tag, status. Rows come from data.requests_page_data(), already in display order."""
     if not rows:
@@ -1071,8 +1448,9 @@ def requests_table_html(rows):
             status += " · escalated"
             tone = "bad"
         title = f' title="{_e(i18n.text(r["reason"]))}"' if r.get("reason") else ""
+        new = ' class="ml-row-new"' if highlight and r.get("id_request") == highlight else ""
         body.append(
-            f'<tr><td class="mono">{_e(r.get("id_request"))} <span class="ml-faint">{_e(r.get("time"))}</span></td>'
+            f'<tr{new}><td class="mono">{_e(r.get("id_request"))} <span class="ml-faint">{_e(r.get("time"))}</span></td>'
             f'<td class="strong">{_e(_med_name(r.get("medication")))}</td>'
             f'<td>{_e(_loc_name(r.get("id_department") or r.get("department")))}</td>'
             f'<td class="num mono">{_e(_fmt_qty(r.get("quantity")))}</td>'
@@ -1089,8 +1467,152 @@ def render_requests_page(db_path=DB_PATH):
         st.markdown(flash_html({"ok": False, "message": "Unable to read the requests: "
                                 + str(result.get("error"))}), unsafe_allow_html=True)
         return
+    can_act = (st.session_state.get("user") or {}).get("role") != "viewer"
+    with st.container(key="req-toolbar"):
+        opened = bool(st.session_state.get("restock_open"))
+        st.button("Close restock" if opened else "Restock", key="restock_btn", type="secondary" if opened else "primary",
+                  icon=":material/close:" if opened else ":material/add_shopping_cart:", on_click=_toggle_restock,
+                  disabled=not can_act, help="Shortages, uncovered quantities and a restock request form")
+        st.markdown('<span class="ml-note">A restock request is reviewed by the agents at their next run. '
+                    'Stock only increases when a supplier delivery is recorded in Movements.</span>',
+                    unsafe_allow_html=True)
+    if st.session_state.get("restock_open") and can_act:
+        render_restock(result["rows"], db_path)
     with st.container(key="req-card"):
-        st.markdown(requests_table_html(result["rows"]), unsafe_allow_html=True)
+        st.markdown(requests_table_html(result["rows"], highlight=st.session_state.get("restock_last")),
+                    unsafe_allow_html=True)
+
+
+# ---------------------------------------------------------------- restock (Requests page)
+URGENCY_CHOICES = ("critical", "high", "normal", "low")
+
+
+def _toggle_restock():
+    st.session_state["restock_open"] = not st.session_state.get("restock_open", False)
+
+
+def open_restock(id_med=None, id_department=None, quantity=None, urgency=None):
+    """Open the Requests page with the restock form filled in (navigation only)."""
+    state = st.session_state
+    state["page"] = "req"
+    state["restock_open"] = True
+    if id_med:
+        state["rq_med"] = id_med
+    if id_department:
+        state["rq_loc"] = id_department
+    if quantity:
+        state["rq_qty"] = int(quantity)
+    if urgency in URGENCY_CHOICES:
+        state["rq_urg"] = urgency
+
+
+def open_movement(kind, id_med=None, id_department=None):
+    """Open the Movements page with the event, medicine and location chosen (navigation only)."""
+    state = st.session_state
+    state["page"] = "moves"
+    state["mv_type"] = kind
+    if id_med:
+        state["mv_med"] = id_med
+    if id_department:
+        state["mv_loc"] = id_department
+
+
+def restock_form(state):
+    """Values of the restock form AT CLICK TIME (internal ids, never labels)."""
+    return {"id_med": state.get("rq_med"), "id_department": state.get("rq_loc"),
+            "quantity": state.get("rq_qty"), "urgency": state.get("rq_urg") or "normal"}
+
+
+def restock_tables_html(needs, meds):
+    """The two lists of the restock panel (escaped HTML)."""
+    def name(i):
+        return _med_name((meds or {}).get(i, (i, ""))[0])
+    parts = []
+    if needs["uncovered"]:
+        rows = "".join(
+            f'<tr class="bad"><td class="mono">{_e(u["id_request"])}</td><td>{_e(name(u["id_med"]))}</td>'
+            f'<td>{_e(_loc_name(u["id_department"]))}</td><td class="num">{_e(u["unmet"])} / {_e(u["need"])}</td>'
+            f'<td>{_e(i18n.urgency(u["urgency"]).lower())}</td></tr>' for u in needs["uncovered"])
+        parts.append('<div class="ml-subhead">Not covered by the last agent run</div>'
+                     '<table class="ml-mini-table"><thead><tr><th>Request</th><th>Medicine</th><th>Department</th>'
+                     '<th class="num">Uncovered</th><th>Urgency</th></tr></thead><tbody>' + rows + "</tbody></table>")
+    if needs["shortages"]:
+        rows = "".join(
+            f'<tr class="{"bad" if s["critical"] else "warn"}"><td>{_e(name(s["id_med"]))}</td>'
+            f'<td>{_e(_loc_name(s["id_department"]))}</td><td class="num">{_e(s["stock"])}</td>'
+            f'<td class="num">{_e(s["min"])}</td><td class="num"><b>{_e(s["gap"])}</b></td>'
+            f'<td>{_e(s["open_request"] or "—")}</td></tr>' for s in needs["shortages"][:12])
+        parts.append('<div class="ml-subhead">Below the minimum stock</div>'
+                     '<table class="ml-mini-table"><thead><tr><th>Medicine</th><th>Location</th><th class="num">Stock</th>'
+                     '<th class="num">Min</th><th class="num">Missing</th><th>Open request</th></tr></thead><tbody>'
+                     + rows + "</tbody></table>")
+    if not parts:
+        return '<div class="ml-empty">No shortage and no uncovered request at the moment.</div>'
+    return "".join(parts)
+
+
+def render_restock(request_rows, db_path=DB_PATH):
+    """Restock panel: what is missing (real figures of the agents), then ONE request form that
+    goes through _dispatch -> actions.submit_request -> stock_agent.register_request."""
+    stock = cache.stock_page_data(db_path=db_path)
+    if not stock.get("ok"):
+        st.markdown(flash_html({"ok": False, "message": "Unable to read the stock: " + str(stock.get("error"))}),
+                    unsafe_allow_html=True)
+        return
+    meds = stock["medications"]
+    needs = insights.restock_needs(stock["rows"], request_rows, insights.last_escalations(db_path))
+    state = st.session_state
+    with st.container(key="restock-card"):
+        st.markdown('<div class="ml-section-head"><span class="ml-section-title small">Restock</span>'
+                    '<span class="ml-note">Figures of the Stock Agent and of the last agent run</span></div>',
+                    unsafe_allow_html=True)
+        st.markdown(restock_tables_html(needs, meds), unsafe_allow_html=True)
+        quick = needs["shortages"][:4]
+        if quick:
+            with st.container(key="rq-actions"):
+                for n, s in enumerate(quick):
+                    st.button(f"Fill: {s['gap']} × {_med_name(meds.get(s['id_med'], (s['id_med'], ''))[0])} · "
+                              f"{_loc_name(s['id_department'])}", key=f"rq_fill_{n}", on_click=open_restock,
+                              args=(s["id_med"], s["id_department"], s["gap"], "critical" if s["critical"] else "high"))
+        for u in needs["uncovered"][:3]:
+            st.markdown(f'<div class="ml-note">{_e(u["id_request"])} is already open: the hospital cannot cover '
+                        f'{_e(u["unmet"])} unit(s). When the supplier delivers, record it in Movements.</div>',
+                        unsafe_allow_html=True)
+            st.button(f"Record a delivery for {u['id_request']}", key=f"rq_deliver_{_widget_key(u['id_request'])}",
+                      on_click=open_movement, args=("delivery", u["id_med"], u["id_department"]))
+
+        st.markdown('<div class="ml-subhead">New restock request</div>', unsafe_allow_html=True)
+        if state.get("rq_med") not in meds:
+            state.pop("rq_med", None)
+        with st.container(key="rq-form"):
+            ids = sorted(meds, key=lambda m: str(_med_name(meds[m][0])))
+            st.selectbox("Medicine", ids, key="rq_med", placeholder="Choose a medicine",
+                         format_func=lambda m: f"{_med_name(meds[m][0])} · {m}",
+                         **({} if "rq_med" in state else {"index": None}))
+            st.selectbox("Department", list(LOCATION_IDS), key="rq_loc", placeholder="Choose a department",
+                         format_func=_loc_name, **({} if "rq_loc" in state else {"index": None}))
+            st.number_input("Quantity", min_value=1, max_value=100000, step=1, key="rq_qty", placeholder="Units",
+                            **({} if "rq_qty" in state else {"value": None}))
+            st.selectbox("Urgency", list(URGENCY_CHOICES), key="rq_urg", format_func=lambda u: i18n.urgency(u).capitalize(),
+                         **({} if "rq_urg" in state else {"index": 2}))
+        form = restock_form(state)
+        missing = [label for label, key in (("medicine", "id_med"), ("department", "id_department"),
+                                            ("quantity", "quantity")) if not form[key]]
+        existing = next((r for r in request_rows if r.get("id_med") == form["id_med"]
+                         and r.get("id_department") == form["id_department"]
+                         and r.get("status") in ("pending", "partially_fulfilled")), None)
+        if existing:
+            st.markdown(f'<div class="ml-confirm" role="status">{_e(existing["id_request"])} is already open for this '
+                        f'medicine and department ({_e(existing["quantity"])} units, '
+                        f'{_e(i18n.request_status(existing["status"]))}). Submit only for an additional quantity.</div>',
+                        unsafe_allow_html=True)
+        with st.container(key="rq-submit-row"):
+            st.button("Submit the restock request", key="rq_submit", type="primary", disabled=bool(missing),
+                      on_click=_dispatch, args=("request", view_version()),
+                      help="Choose " + ", ".join(missing) if missing else "Registers a pending request (no stock change)")
+            if missing:
+                st.markdown(f'<span class="ml-note">Still to choose: {_e(", ".join(missing))}.</span>',
+                            unsafe_allow_html=True)
 
 
 # ================================================================ PAGE MOUVEMENTS (maquette : 'Mouvements de stock')
@@ -1170,8 +1692,8 @@ def render_movements_page(db_path=DB_PATH):
     sim = _sim_date(db_path)
     with st.container(key="mv-card"):
         _label("EVENT")
-        kind = st.pills("Event", list(MOVEMENT_TYPES), format_func=MOVEMENT_TYPES.get, default="exit",
-                        key="mv_type", label_visibility="collapsed") or "exit"
+        kind = st.pills("Event", list(MOVEMENT_TYPES), format_func=MOVEMENT_TYPES.get, key="mv_type",
+                        label_visibility="collapsed", **({} if "mv_type" in state else {"default": "exit"})) or "exit"
         st.markdown('<div class="ml-note">Transfer between departments: only through a proposal of the agents, '
                     'approved in “Overview” (every transfer is validated by the pharmacist).</div>',
                     unsafe_allow_html=True)
@@ -1179,8 +1701,8 @@ def render_movements_page(db_path=DB_PATH):
         id_med = st.pills("Medicine", list(meds), format_func=lambda m: _med_name(meds[m][0]), key="mv_med",
                           label_visibility="collapsed") or state.get("mv_med")
         _label("LOCATION")
-        loc = st.pills("Location", list(LOCATION_IDS), format_func=_loc_name, default="D01",
-                       key="mv_loc", label_visibility="collapsed") or "D01"
+        loc = st.pills("Location", list(LOCATION_IDS), format_func=_loc_name, key="mv_loc",
+                       label_visibility="collapsed", **({} if "mv_loc" in state else {"default": "D01"})) or "D01"
         view = data.hospital_view(stock["rows"], id_med, db_path).get(loc)
         expired = sum(int(b["quantity"]) for b in data.expired_batches(id_med, loc, db_path)) if kind == "discard" else 0
         state["mv_lot_default"] = (f"LOT-{id_med}-{loc}-{data.batch_count(id_med, loc, db_path) + 1}"
@@ -1212,10 +1734,12 @@ def render_movements_page(db_path=DB_PATH):
             st.markdown(f'<div class="ml-form-sentence">{_e(movement_sentence(kind, meds[id_med][0], loc, view, quantity, expired))}</div>',
                         unsafe_allow_html=True)
             st.button("Save", key="mv_submit", type="primary", on_click=_dispatch,
-                      args=("movement", view_version()))
+                      args=("movement", view_version()), disabled=not can_write(),
+                      help=None if can_write() else READ_ONLY_HELP)
     ledger = data.movements_ledger(db_path=db_path)
     with st.container(key="ledger-card"):
-        st.markdown('<div class="ml-section-title">Movement ledger</div>', unsafe_allow_html=True)
+        st.markdown('<div class="ml-section-head"><span class="ml-section-title">Movement ledger</span>'
+                    '<span class="ml-note">Most recent first · D = simulated day</span></div>', unsafe_allow_html=True)
         st.markdown(ledger_html(ledger["rows"] if ledger.get("ok") else []), unsafe_allow_html=True)
 
 
@@ -1329,7 +1853,7 @@ def render_new_medication_page(db_path=DB_PATH):
                         unsafe_allow_html=True)
         with st.container(key="nm-actions"):
             st.button("Clear", key="nm_reset", on_click=_reset_new_medication)
-            st.button("Add to stock", key="nm_submit", type="primary", on_click=_dispatch,
+            st.button("Add to stock", key="nm_submit", type="primary", disabled=not can_write(), on_click=_dispatch,
                       args=("new_med", view_version()))
     added = state.get("nm_added") or []
     if added:
@@ -1345,6 +1869,15 @@ MESSAGE_AVATARS = {"St": "#0d8a7c", "Fc": "#5b7fa6", "Pr": "#7a6aa8", "Pl": "#a8
 MESSAGE_TONES = ("info", "ok", "warn", "bad")
 
 
+def _message_body(m):
+    full = f'<div class="ml-msg-text">{_e(i18n.text(m["text"]))}</div>'
+    if not m.get("plain"):
+        return full
+    title, sentence = m["plain"]
+    return (f'<div class="ml-msg-text"><b>{_e(title)}</b><br>{_e(sentence)}</div>'
+            f'<details><summary>Technical details</summary>{full}</details>')
+
+
 def messages_html(rows):
     """'Agent messages': the latest history events (data.agent_messages), escaped and shown in
     English (sender, tag and the agents' own text, translated pattern by pattern)."""
@@ -1357,7 +1890,7 @@ def messages_html(rows):
             f'<li class="ml-msg"><span class="ml-msg-av" style="background:{MESSAGE_AVATARS.get(m["ini"], "#8a9ba3")}">'
             f'{_e(m["ini"])}</span><div class="ml-msg-body {tone}"><div class="ml-msg-head"><b>{_e(i18n.sender(m["who"]))}</b>'
             f'<span class="ml-msg-tag {tone}">{_e(i18n.message_tag(m["tag"]))}</span><span class="ml-msg-time">{_e(m["time"])}</span></div>'
-            f'<div class="ml-msg-text">{_e(i18n.text(m["text"]))}</div></div></li>')
+            + _message_body(m) + '</div></li>')
     return '<ol class="ml-msgs" aria-live="polite">' + "".join(items) + "</ol>"
 
 
@@ -1367,9 +1900,27 @@ def agents_caption(last_cycle):
         return "Waiting: no cycle has been started yet."
     return f"Last cycle of the agents at {str(last_cycle)[11:16]}. The pharmacist decides on every transfer."
 
+COURIERS = "couriers"
+
+
+def transfer_status(xfers, sim_date):
+    """(pill text, tone, pending list, completed-today list) from insights.transfers()."""
+    pending = xfers.get("pending") or []
+    done = [t for t in xfers.get("completed") or [] if t.get("movement_date") == sim_date]
+    if pending:
+        text = f"{len(pending)} transfer{'s' if len(pending) > 1 else ''} awaiting approval"
+        tone = "warn"
+    elif done:
+        text = f"{len(done)} transfer{'s' if len(done) > 1 else ''} completed today"
+        tone = "ok"
+    else:
+        text, tone = "No transfer pending or completed today", "muted"
+    return text, tone, pending, done
+
+
 def _hospital_and_chips(db_path=DB_PATH):
-    """The hospital and the medicine chips (stock read through the cache: no agent calculation
-    as long as the database has not changed). Names and locations are shown in English."""
+    """The hospital, its real transfers and the medicine chips (stock read through the cache: no
+    agent calculation as long as the database has not changed). Names are shown in English."""
 
     stock = cache.stock_page_data(db_path=db_path)
 
@@ -1385,21 +1936,73 @@ def _hospital_and_chips(db_path=DB_PATH):
     view = hospital_view_en(view)
 
     name = _med_name(stock["medications"][selected][0]) if selected else ""
+    try:
+        xfers = insights.transfers(db_path)
+        sim_date = data.simulation_date(db_path)
+    except Exception:                       # the drawing must never break the page
+        xfers, sim_date = {"pending": [], "completed": []}, None
+    pill, tone, pending, done = transfer_status(xfers, sim_date)
 
     with st.container(key="hosp-card"):
+        if st.button("Expand", key="hosp_full_btn", icon=":material/open_in_full:",
+                     help="Open the hospital in a large window"):
+            _open_hospital_dialog()
+            if hasattr(st, "rerun"):
+                st.rerun(scope="app")                # from the fragment: the dialog is opened by app.py
+
+        # No route lines on the map: the transfers, their quantities and statuses are in the list
+        # below. The robot only shows walks already started in the Live hospital view (Expand);
+        # an approved transfer waits there (no clock runs) until that view is opened.
+        queue = st.session_state.setdefault(COURIERS, {})
+        walking = live.courier_svg(queue)
+        waiting = len(live.waiting(queue))
+        hint = (f'<span class="ml-pill ok">{waiting} approved transfer{"s" if waiting > 1 else ""} to watch: '
+                'Expand</span>' if waiting else "")
+        svg = hospital.hospital_svg(view, stock_state, name)
         st.markdown(
             '<section class="ml-hosp">'
             '<div class="ml-hosp-hud">'
-            '<span class="ml-pill">Live hospital</span>'
-            '<span class="ml-pill muted">no transfer in progress</span>'
+            '<span class="ml-pill">Live hospital</span>' + hint +
             '</div>'
             '<div class="ml-hosp-scroll">'
-            + hospital.hospital_svg(view, stock_state, name)
+            + svg.replace('</svg>', walking + '</svg>')
             + '</div></section>',
             unsafe_allow_html=True,
         )
 
         render_medication_chips(stock=stock)
+        render_transfers(pending, done, stock.get("medications") if stock.get("ok") else {}, selected, (pill, tone))
+
+
+def _xfer_label(t, meds, state):
+    name = _med_name((meds or {}).get(t["id_med"], (t["id_med"], ""))[0])
+    word = "Awaiting" if state == "pending" else "Approved"
+    return f"{word} · {t['quantity']} × {name} · {_loc_name(t['source'])} → {_loc_name(t['destination'])}"
+
+
+def render_transfers(pending, done, meds, selected, status=None, shown=3):
+    """Real transfers under the hospital: proposals waiting for the pharmacist and transfers
+    approved on the current simulated day. A click shows that medicine in the hospital."""
+    pill, tone = status or ("", "muted")
+    with st.container(key="hosp-xfers"):
+        st.markdown(f'<div class="ml-xfer-head"><b>Transfers</b><span class="ml-pill {tone}">{_e(pill)}</span></div>',
+                    unsafe_allow_html=True)
+        if not pending and not done:
+            st.markdown('<div class="ml-xfer-empty">A transfer is written in one step when you approve it, so '
+                        'there is never a transfer “on the way”. Proposals appear here after “Run agents”.</div>',
+                        unsafe_allow_html=True)
+            return
+        for state, items in (("pending", pending), ("done", done)):
+            items = sorted(items, key=lambda t: t["id_med"] != selected)     # stable: selected first
+            for t in items[:shown]:
+                st.button(_xfer_label(t, meds, state), key=f"xfer_{state}_{_widget_key(t['id_reco'])}",
+                          type="primary" if t["id_med"] == selected else "secondary",
+                          on_click=_select_medication, args=(t["id_med"],),
+                          help="Show this medicine in the hospital")
+        more = max(0, len(pending) - shown) + max(0, len(done) - shown)
+        if more:
+            st.markdown(f'<div class="ml-xfer-more">+{more} more: decisions are on the Overview page, '
+                        'approved transfers in Movements.</div>', unsafe_allow_html=True)
 
 
 def hospital_view_en(view):
@@ -1427,46 +2030,161 @@ def render_aside(db_path=DB_PATH):
     else:
         _hospital_and_chips(db_path)
 
-    # Agents
+    # Agents and their messages: independent fragment (a filter click reruns only this block).
+    if hasattr(st, "fragment"):
+        _render_agent_messages(db_path)
+    else:
+        render_agent_messages(db_path)
+
+
+# ---------------------------------------------------------------- agent messages (timeline)
+MSG_PAGE = 6                                  # messages shown at once, "Show more" adds as many
+ROUTINE = ("RECOMMENDATION_CREATED",)          # bookkeeping records hidden unless asked
+
+
+def _set_agent(ini):
+    st.session_state["msg_agent"] = ini
+    st.session_state["msg_limit"] = MSG_PAGE
+
+
+def _set_day(sim_date):
+    st.session_state["msg_day"] = sim_date
+    st.session_state["msg_limit"] = MSG_PAGE
+
+
+def _more_messages():
+    st.session_state["msg_limit"] = int(st.session_state.get("msg_limit", MSG_PAGE)) + MSG_PAGE
+
+
+def _toggle_routine():
+    st.session_state["msg_routine"] = not st.session_state.get("msg_routine", False)
+
+
+def _is_routine(c):
+    return c.get("event_type") in ROUTINE or c.get("tag") == "Withdrawn"
+
+
+def message_card_html(c):
+    """One readable message: agent, short summary, key facts; the checks, risks, plan and the
+    agent's own text are in an expandable part. Every value is escaped."""
+    tone = c.get("tone") if c.get("tone") in MESSAGE_TONES else "info"
+    facts = "".join(f'<div><dt>{_e(k)}</dt><dd>{_e(v)}</dd></div>' for k, v in c.get("facts") or [])
+    sections = "".join(
+        f'<div class="ml-msg-sec"><b>{_e(head)}</b><ul>' + "".join(f"<li>{_e(x)}</li>" for x in lines) + "</ul></div>"
+        for head, lines in c.get("sections") or [] if lines)
+    original = (f'<div class="ml-msg-orig"><b>Agent record</b>{_e(c.get("original"))}</div>'
+                if c.get("original") and c.get("original") != c.get("summary") else "")
+    more = (f'<details class="ml-msg-more"><summary>Why · details</summary>{sections}{original}</details>'
+            if sections or original else "")
+    return (f'<li class="ml-msg"><span class="ml-msg-av" style="background:{MESSAGE_AVATARS.get(c.get("ini"), "#8a9ba3")}">'
+            f'{_e(c.get("ini"))}</span><div class="ml-msg-body {tone}"><div class="ml-msg-head">'
+            f'<b>{_e(c.get("agent"))}</b><span class="ml-msg-tag {tone}">{_e(c.get("tag"))}</span>'
+            f'<span class="ml-msg-time">{_e(c.get("time"))}</span></div>'
+            f'<div class="ml-msg-title">{_e(c.get("title"))}</div>'
+            f'<div class="ml-msg-text">{_e(c.get("summary"))}</div>'
+            + (f'<dl class="ml-msg-facts">{facts}</dl>' if facts else "") + more + "</div></li>")
+
+
+def message_cards(db_path=DB_PATH):
+    """(timeline.events() result, readable cards oldest first). Read only."""
+    tl = timeline.events(db_path)
+    if not tl.get("ok"):
+        return tl, []
+    meds, locs = timeline.names(db_path)
+    statuses = timeline.recommendation_statuses(db_path)
+    requests = timeline.request_index(db_path)
+    cards = []
+    for e in tl["events"]:
+        c = timeline.card(e, meds, locs, statuses, requests)
+        c["event_type"] = e["event_type"]
+        cards.append(c)
+    return tl, cards
+
+
+def render_agent_messages(db_path=DB_PATH):
+    """The seven agents as filter buttons (+ All), then their messages for ONE simulated day,
+    newest first, a few at a time. The day follows the simulation date unless the pharmacist
+    picks another day with the arrows."""
+    state = st.session_state
+    agent = state.get("msg_agent", "all")
+    if agent != "all" and agent not in timeline.AGENTS:
+        agent = "all"
     last = data.last_cycle_time(db_path)
-    state = "done" if last else ""
+    tl, cards = message_cards(db_path)
+    days = tl.get("days") or []
+    current = tl.get("current_date")
+    day_dates = [d for _, d in days]
+    chosen = state.get("msg_day")
+    if chosen not in day_dates:
+        chosen = current if current in day_dates else (day_dates[-1] if day_dates else None)
+    day_num = next((n for n, d in days if d == chosen), None)
 
-    badges = "".join(
-        f'<div class="ml-agent" title="{html.escape(a["does"])}">'
-        f'<span class="ml-agent-badge {state}">'
-        f'{html.escape(a["ini"])}'
-        f'</span>'
-        f'<span class="ml-agent-name">'
-        f'{html.escape(a["name"])}'
-        f'</span>'
-        f'</div>'
-        for a in AGENTS
-    )
+    with st.container(key="agents-panel"):
+        st.markdown('<div class="ml-agents-title"><span class="ml-section-title small">Agents</span>'
+                    f'<span class="ml-note">{_e(agents_caption(last))}</span></div>', unsafe_allow_html=True)
+        with st.container(key="agent-filter"):
+            st.button("All", key="agent_all", type="primary" if agent == "all" else "secondary",
+                      on_click=_set_agent, args=("all",), help="Messages of every agent")
+            for ini in timeline.AGENT_ORDER:
+                name, role = timeline.AGENTS[ini]
+                st.button(ini, key=f"agent_{ini}", type="primary" if agent == ini else "secondary",
+                          on_click=_set_agent, args=(ini,), help=f"{name}: {role}")
 
-    st.markdown(
-        f'<section class="ml-agents-panel">'
-        f'<div class="ml-agents">{badges}</div>'
-        f'<div class="ml-caption">'
-        f'{_e(agents_caption(last))}'
-        f'</div>'
-        f'</section>',
-        unsafe_allow_html=True,
-    )
+    with st.container(key="messages-panel"):
+        day_cards = timeline.filter_events(cards, "all", chosen)
+        shown_cards = timeline.filter_events(day_cards, agent)
+        routine = [c for c in shown_cards if _is_routine(c)]
+        if not state.get("msg_routine") and agent not in ("Co", "Ex"):
+            shown_cards = [c for c in shown_cards if not _is_routine(c)]
+        who = "All agents" if agent == "all" else timeline.AGENTS[agent][0]
+        role = "" if agent == "all" else timeline.AGENTS[agent][1]
+        st.markdown(f'<div class="ml-msg-top"><span class="ml-section-title small">Agent messages</span>'
+                    f'<span class="ml-msg-who">{_e(who)}</span></div>'
+                    + (f'<div class="ml-msg-role">{_e(role)}</div>' if role else ""), unsafe_allow_html=True)
 
-    # Agent messages
-    messages = data.agent_messages(db_path=db_path)
+        idx = day_dates.index(chosen) if chosen in day_dates else -1
+        with st.container(key="msg-days"):
+            st.button("‹", key="msg_prev", disabled=idx <= 0, help="Earlier simulated day",
+                      on_click=_set_day, args=(day_dates[idx - 1] if idx > 0 else None,))
+            label = (f"Day {day_num} · " if day_num else "") + (i18n.date_label(chosen) if chosen else "No date")
+            today = " · today" if chosen == current else ""
+            st.markdown(f'<div class="ml-msg-day">{_e(label)}<span>{_e(today)}</span></div>', unsafe_allow_html=True)
+            st.button("›", key="msg_next", disabled=idx < 0 or idx >= len(day_dates) - 1, help="Later simulated day",
+                      on_click=_set_day, args=(day_dates[idx + 1] if 0 <= idx < len(day_dates) - 1 else None,))
+            if chosen != current and current in day_dates:
+                st.button("Today", key="msg_today", on_click=_set_day, args=(current,))
 
-    st.markdown(
-        '<section class="ml-messages">'
-        '<div class="ml-section-title small">'
-        'Agent messages'
-        '</div>'
-        + messages_html(
-            messages["rows"] if messages.get("ok") else []
-        )
-        + '</section>',
-        unsafe_allow_html=True,
-    )
+        if not tl.get("ok"):
+            st.markdown('<div class="ml-empty">Messages unavailable.</div>', unsafe_allow_html=True)
+            return
+        newest = list(reversed(shown_cards))
+        limit = int(state.get("msg_limit", MSG_PAGE))
+        if not newest:
+            if agent == "all":
+                text = "No message on this day yet."
+            else:
+                text = f"No message from the {who} on this day."
+                if agent in ("Pr", "Ex", "Pl"):
+                    text += " Its results appear inside the Coordinator's explanations after “Run agents”."
+            st.markdown(f'<div class="ml-empty">{_e(text)}</div>', unsafe_allow_html=True)
+        else:
+            st.markdown('<ol class="ml-msgs" aria-live="polite">'
+                        + "".join(message_card_html(c) for c in newest[:limit]) + "</ol>", unsafe_allow_html=True)
+        foot = f"Showing {min(limit, len(newest))} of {len(newest)}"
+        if routine and agent not in ("Co", "Ex"):
+            foot += (f" · {len(routine)} routine record{'s' if len(routine) > 1 else ''} "
+                     + ("shown" if state.get("msg_routine") else "hidden"))
+        with st.container(key="msg-foot"):
+            st.markdown(f'<span class="ml-note">{_e(foot)}</span>', unsafe_allow_html=True)
+            if len(newest) > limit:
+                st.button("Show more", key="msg_more", on_click=_more_messages)
+            if routine and agent not in ("Co", "Ex"):
+                st.button("Hide routine records" if state.get("msg_routine") else "Show routine records",
+                          key="msg_routine_btn", on_click=_toggle_routine)
+
+
+_render_agent_messages = (st.fragment(render_agent_messages) if hasattr(st, "fragment")
+                          else render_agent_messages)
 
 
 def render_medication_chips(db_path=DB_PATH, stock=None):
@@ -1490,6 +2208,130 @@ def render_medication_chips(db_path=DB_PATH, stock=None):
             st.button(_med_name(medications[id_med][0]), key=f"aside_med_{_widget_key(id_med)}",
                       type="primary" if id_med == selected else "secondary",
                       on_click=_select_medication, args=(id_med,))
+
+
+# ---------------------------------------------------------------- live hospital, large view (dialog)
+def _select_in_dialog(id_med):
+    st.session_state["stock_selected_medication"] = id_med
+
+
+def transfers_list_html(pending, done, meds):
+    def line(t, word, tone):
+        name = _med_name((meds or {}).get(t["id_med"], (t["id_med"], ""))[0])
+        return (f'<tr class="{tone}"><td>{_e(word)}</td><td>{_e(t["quantity"])} × {_e(name)}</td>'
+                f'<td>{_e(_loc_name(t["source"]))} → {_e(_loc_name(t["destination"]))}</td>'
+                f'<td class="mono">{_e(t.get("id_request"))}</td></tr>')
+    rows = [line(t, "Awaiting approval", "warn") for t in pending] + [line(t, "Approved today", "") for t in done]
+    if not rows:
+        return ('<div class="ml-empty">No transfer is waiting for a decision and none was approved today.</div>')
+    return ('<table class="ml-mini-table"><thead><tr><th>Status</th><th>Medicine</th><th>Route</th><th>Request</th>'
+            '</tr></thead><tbody>' + "".join(rows) + "</tbody></table>")
+
+
+def _hospital_dialog_body(db_path):
+    stock = cache.stock_page_data(db_path=db_path)
+    if not stock.get("ok"):
+        st.markdown('<div class="ml-empty">Stock unavailable.</div>', unsafe_allow_html=True)
+        return
+    meds = stock["medications"]
+    selected = selected_medication(meds)
+    view = hospital_view_en(data.hospital_view(stock["rows"], selected, db_path) if selected else {})
+    name = _med_name(meds[selected][0]) if selected else ""
+    xfers = insights.transfers(db_path)
+    pill, tone, pending, done = transfer_status(xfers, data.simulation_date(db_path))
+    svg = hospital.hospital_svg(view, stock_state, name)
+    # Opening this view starts the robot walks waiting since their approval, one at a time in
+    # approval order (live.schedule). A finished walk is removed: it is never played again.
+    queue = st.session_state.setdefault(COURIERS, {})
+    walking = live.courier_svg(queue, play=True)
+    order = [f"{n}. {qty} × {med}: {_loc_name(src)} → {_loc_name(dst)}"
+             for n, (src, dst, qty, med) in enumerate((m for item in queue.values() for m in item["moves"]), 1)]
+    st.markdown(f'<div class="ml-xfer-head"><b>{_e(name)}</b><span class="ml-pill {tone}">All medicines: {_e(pill)}</span></div>'
+                + (f'<div class="ml-note">Robot, in approval order: {_e(" · ".join(order))}</div>' if order else "")
+                + '<div class="ml-hosp-big">' + svg.replace('</svg>', walking + '</svg>')
+                + '</div>', unsafe_allow_html=True)
+    shown = [m for m in ASIDE_MEDICATIONS if m in meds]
+    for t in pending + done:
+        if t["id_med"] in meds and t["id_med"] not in shown:
+            shown.append(t["id_med"])
+    if selected not in shown:
+        shown.append(selected)
+    with st.container(key="dlg-med-chips"):
+        for id_med in shown:
+            st.button(_med_name(meds[id_med][0]), key=f"dlg_med_{_widget_key(id_med)}",
+                      type="primary" if id_med == selected else "secondary", on_click=_select_in_dialog, args=(id_med,))
+    st.markdown('<div class="ml-subhead">All transfers · awaiting your decision and approved today</div>'
+                + transfers_list_html(pending, done, meds), unsafe_allow_html=True)
+
+
+def render_hospital_dialog(db_path=DB_PATH):
+    """'Expand': the live hospital in a large dialog (same drawing, the robot walks of the approved
+    transfers, every real transfer in a table)."""
+    if not st.session_state.pop("hosp_dialog", False) or not hasattr(st, "dialog"):
+        return
+    st.dialog("Live hospital", width="large")(_hospital_dialog_body)(db_path)
+
+
+# ---------------------------------------------------------------- medicine quick view (dialog)
+def _quick_view_body(id_med, scenario, db_path):
+    details = cache.medication_stock_details(id_med, db_path=db_path, scenario=scenario)
+    if not details.get("ok"):
+        st.markdown(flash_html({"ok": False, "message": "Unable to load the details: "
+                                + str(details.get("error") or "unknown error")}), unsafe_allow_html=True)
+        return
+    st.markdown(stock_detail_html(details, i18n.scenario(scenario)), unsafe_allow_html=True)
+    can_act = (st.session_state.get("user") or {}).get("role") != "viewer"
+    left, middle, right = st.columns(3, gap="small")
+    if left.button("Open in Stock", key="qv_stock", use_container_width=True, type="primary"):
+        st.session_state["stock_selected_medication"] = id_med
+        st.session_state["page"] = "stock"
+        st.rerun()
+    if middle.button("Record a movement", key="qv_move", use_container_width=True, disabled=not can_act):
+        open_movement("exit", id_med)
+        st.rerun()
+    if right.button("Restock request", key="qv_restock", use_container_width=True, disabled=not can_act):
+        open_restock(id_med)
+        st.rerun()
+
+
+def render_quick_view(scenario="expected", db_path=DB_PATH):
+    """Medicine details in a dialog, opened from an alert, a decision card or the search. The
+    same detail card and chart as the Stock page (one medicine detail system)."""
+    id_med = st.session_state.pop("quick_view", None)
+    if not id_med or not hasattr(st, "dialog"):
+        return
+    st.dialog("Medicine details", width="large")(_quick_view_body)(id_med, scenario, db_path)
+
+
+# ---------------------------------------------------------------- global search (menu)
+def _open_request(id_request):
+    st.session_state["page"] = "req"
+    st.session_state["restock_last"] = id_request
+
+
+def render_global_search(db_path=DB_PATH):
+    """One search box for medicines (opens the details), requests (opens Requests) and batches,
+    including a scanned GS1 barcode. The Stock page keeps its own list filter."""
+    with st.sidebar:
+        with st.container(key="global-search"):
+            term = st.text_input("Search", key="global_search", placeholder="Medicine, request R007, batch…",
+                                 label_visibility="collapsed", icon=":material/search:",
+                                 help="Type a medicine name, a request id or a batch number (a barcode scanner works too).")
+            if not str(term or "").strip():
+                return
+            stock = cache.stock_page_data(db_path=db_path)
+            reqs = data.requests_page_data(db_path=db_path)
+            found = insights.search(term, stock.get("medications") if stock.get("ok") else {},
+                                    reqs.get("rows") if reqs.get("ok") else [], db_path=db_path)
+            if not found:
+                st.markdown('<div class="ml-search-empty">No medicine, request or batch found.</div>',
+                            unsafe_allow_html=True)
+            for n, f in enumerate(found):
+                label = f"{f['label']} · {f['sub']}"
+                if f["kind"] == "request":
+                    st.button(label, key=f"gs_{n}", on_click=_open_request, args=(f["id_request"],))
+                else:
+                    st.button(label, key=f"gs_{n}", on_click=open_quick_view, args=(f["id_med"],))
 
 
 # ---------------------------------------------------------------- database error

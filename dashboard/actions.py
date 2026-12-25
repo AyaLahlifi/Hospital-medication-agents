@@ -40,6 +40,7 @@ from contextlib import closing
 from datetime import datetime
 
 from agents import coordinator, forecast_agent, stock_agent
+from dashboard import security
 from config import DB_PATH
 from dashboard import data
 
@@ -175,6 +176,7 @@ def _request_status(id_reco, db_path):
 
 
 # ================================================================ writes (one button = one call)
+@security.audited
 def run_day(confirm_pending=False, db_path=DB_PATH, *, rendered_version=None, current_version=None):
     """'Lancer la journée': exactly ONE coordinator.run_cycle(), never retried.
     If proposals are still waiting and confirm_pending is not True, nothing is written and
@@ -233,6 +235,7 @@ def run_day(confirm_pending=False, db_path=DB_PATH, *, rendered_version=None, cu
         _WRITE_LOCK.release()
 
 
+@security.audited
 def approve_proposal(id_reco, handling_confirmed=False, db_path=DB_PATH, *,
                      rendered_version=None, current_version=None):
     """Approve ONE proposal. The Stock Agent re-checks every constraint and moves the stock in
@@ -263,12 +266,18 @@ def approve_proposal(id_reco, handling_confirmed=False, db_path=DB_PATH, *,
         id_request, status = _request_status(id_reco, db_path)   # never raises
         after = (f" Demande {id_request} : {REQUEST_STATUS_FR.get(status, status)}."
                  if id_request else " (statut de la demande non lu)")
+        try:
+            from dashboard import live          # here: live imports this module
+            moves = live.transfers(id_reco, db_path)
+        except Exception:                       # the approval succeeded: only the animation is skipped
+            moves = []
         return _result(action, True, f"{id_reco} approuvée : stock transféré.{after}", id_reco,
-                       finished_at=_now())
+                       finished_at=_now(), moves=moves)
     finally:
         _WRITE_LOCK.release()
 
 
+@security.audited
 def reject_proposal(id_reco, reason=PHARMACIST_REJECT_REASON, db_path=DB_PATH, *,
                     rendered_version=None, current_version=None):
     """Reject ONE proposal: stock unchanged, the request stays open, the reason is recorded
@@ -345,6 +354,7 @@ def _guarded_write(action, db_path, rendered_version, current_version, work):
         _WRITE_LOCK.release()
 
 
+@security.audited
 def record_movement(kind, id_med, id_department, quantity=None, batch_number="", expiry_date=None,
                     need_date=None, reason="", db_path=DB_PATH, *, rendered_version=None, current_version=None):
     """One event of the 'Mouvements' page, done by the existing Stock Agent function:
@@ -439,6 +449,7 @@ def validate_new_medication(form, existing_names=(), location_names=None):
     return errors
 
 
+@security.audited
 def add_new_medication(form, db_path=DB_PATH, *, rendered_version=None, current_version=None):
     """'Ajouter au stock' (option A, sequential): 1) stock_agent.add_medication (medicine + thresholds
     of the 5 locations, ONE transaction); 2) forecast_agent.run_forecast(export=False), so that the
@@ -488,5 +499,66 @@ def add_new_medication(form, db_path=DB_PATH, *, rendered_version=None, current_
                 {"id_med": id_med, "partial": True, "delivered": 0}
         return True, (f"{medication['nom_reference']} ({id_med}) ajouté, {qty} {medication['unite_stock']} "
                       f"livrés en {data._names(db_path)[1].get(loc, loc)}."), {"id_med": id_med, "delivered": qty}
+
+    return _guarded_write(action, db_path, rendered_version, current_version, work)
+
+
+# ================================================================ 24/12: next day, restock request
+# Same protections as every write above (_guarded_write: page version, database check, process
+# lock, errors as a result dict). Each is a thin wrapper around an EXISTING Stock Agent function:
+#   next_day()           -> stock_agent.advance_day(1)           (+ run_day() only if asked)
+#   submit_request()     -> stock_agent.register_request()      (pending request, no stock change)
+REQUEST_URGENCIES = ("critical", "high", "normal", "low")
+
+
+@security.audited
+def next_day(run_agents=False, db_path=DB_PATH, *, rendered_version=None, current_version=None):
+    """Move the simulation date forward by ONE day (stock_agent.advance_day). Lots expire by
+    themselves; pending proposals stay pending and are re-checked by the Stock Agent at approval.
+    run_agents=True (an explicit choice of the pharmacist in the confirmation box) then runs
+    exactly one cycle with run_day(confirm_pending=True)."""
+    action = "next_day"
+
+    def work():
+        old = data.simulation_date(db_path)
+        new = stock_agent.advance_day(1, db_path=db_path)
+        return True, f"Simulation date moved from {old} to {new}.", {"old_date": old, "new_date": new}
+
+    result = _guarded_write(action, db_path, rendered_version, current_version, work)
+    if not result.get("ok") or not run_agents:
+        if result.get("ok"):
+            result["message"] += " Run the agents to get the proposals of the new day."
+        return result
+    cycle = run_day(True, db_path, rendered_version=current_version, current_version=current_version)
+    result["message"] += " " + str(cycle.get("message") or "")
+    result["cycle"] = cycle
+    if not cycle.get("ok"):
+        result.update(partial=True, interrupted=cycle.get("interrupted"), diagnostic=cycle.get("diagnostic"))
+    else:
+        result["cycle_finished_at"] = cycle.get("finished_at")
+    return result
+
+
+@security.audited
+def submit_request(id_med, id_department, quantity, urgency="normal", db_path=DB_PATH, *,
+                   rendered_version=None, current_version=None):
+    """Restock request of the pharmacist: ONE pending request through the Stock Agent
+    (register_request validates it again and writes REQUEST_REGISTERED or REQUEST_REJECTED).
+    Stock is NOT changed: the request is handled by the agents at their next run and, when no
+    department can supply it, escalated as a replenishment need."""
+    action = "request"
+
+    def work():
+        qty = _int_or_none(quantity)
+        if qty is None or qty <= 0:
+            raise ValueError("la quantité doit être un entier supérieur à 0.")
+        if urgency not in REQUEST_URGENCIES:
+            raise ValueError(f"urgence inconnue : {urgency}")
+        answer = stock_agent.register_request(id_med, id_department, qty, urgency, db_path=db_path)
+        if not answer.get("accepted"):
+            return False, f"Refusé : {answer.get('reason')}", {"error": "refused"}
+        rid = answer.get("id_request")
+        return True, (f"Request {rid} registered: {qty} units, {urgency} urgency. No stock was changed; "
+                      "the agents will handle it at their next run."), {"id_request": rid}
 
     return _guarded_write(action, db_path, rendered_version, current_version, work)

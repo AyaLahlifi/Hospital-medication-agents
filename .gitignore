@@ -227,3 +227,5 @@ __marimo__/
 __pycache__/
 *.db
 results/
+db/security.db
+db/backups/
