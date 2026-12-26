@@ -251,19 +251,6 @@ Hospital-medication-agents/
 
 ---
 
-## 👩‍💻 Team
-
-Digital Health Engineering students, **UM6SS**.
-
-| Member | Contribution |
-|---|---|
-| **Imane EL ALLAOUI** | Data model and Stock agent |
-| **Aya LAHLIFI** | Forecast, Priority, Planning and Redistribution agents |
-| **Aya DAROUICH** | Expiry Optimization agent and Coordinator |
-| **Fatima Zahra BELHAIBA** | Dashboard and test harness |
-
----
-
 ## ⚠️ Limitations
 
 MediLink is an **academic prototype** built on synthetic stock and demand data. It is not validated for clinical or production use and does not replace hospital pharmacy procedures or professional judgment.
